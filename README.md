@@ -1,0 +1,61 @@
+# dsh-auto-archive-cleaner
+
+> 把「已归档的 DSH 会话」在宽限期后自动、彻底地删掉：会话目录、归档注册表、投影缓存，一次清干净。
+
+DSH 的「归档」只是把会话收进归档集合，磁盘上的会话记录仍然在，越攒越多。这个插件定时检查归档集合，过了后悔期就替你删掉，省磁盘也省心。
+
+## 它做什么
+
+每一轮检查（默认 10 分钟一次，DSH 启动 30 秒后先跑一次）会：
+
+1. 读取 `~/.dsh/storages/workspace.json` 的 `global.archivedSessionIds`
+2. 对**归档时间已满宽限期**（默认 24 小时）的会话：
+   - 删除会话目录 `~/.dsh/sessions/<工作区>/<会话>/`
+   - 从 `archivedSessionIds` 和各工作区 `sessionIds` 里移除
+   - 删除会话投影缓存 `session_projcache/sessions/<id>.json`
+   - 收走因此变空的会话分组目录
+3. 未满宽限期的归档会话只记录时间，不删除
+
+## 安全设计
+
+- **只处理归档集合里的会话**，正在使用和未归档的会话不会被碰。
+- **24 小时后悔期**：第一次看到某个归档会话只登记时间，满 24 小时才删。手滑归档还有救。
+- **dryRun**：设成 `true` 只写日志不删任何东西，适合先观察一轮。
+- **不覆盖宿主的写入**：写注册表前比对文件 mtime，宿主这一轮改过就跳过，下一轮再来。
+- **异常不外溢**：所有错误只记日志，不会影响 DSH 主体。
+
+## 配置
+
+在 profile 的 `cordis.patch.yml` 里用同 id 覆盖：
+
+```yaml
+- id: auto-archive-cleaner
+  config:
+    enabled: true
+    intervalMinutes: 10      # 检查间隔（分钟）
+    startupDelaySeconds: 30  # 启动后多久先跑一次
+    graceHours: 24           # 归档后保留多少小时才删
+    dryRun: false            # true = 只记日志不删除
+```
+
+## 安装
+
+```bash
+dsh plugin --profile <profile> add dsh-auto-archive-cleaner
+```
+
+或把本目录装成本地 bundle（开发时）：
+
+```bash
+dsh plugin --profile <profile> add link:<本目录绝对路径>
+```
+
+## 已知边界
+
+- DSH 的归档集合没有「归档时间」字段，插件用自己的状态文件记第一次看到的时间：`~/.dsh/auto-archive-cleaner/state.json`。装插件之前就已经归档的会话，从插件第一次看到它开始计算 24 小时。
+- 宿主进程如果还缓存着旧归档列表，可能在下一次全局写盘时把 id 写回来；插件下一轮会再清一次，重启 DSH 后彻底干净。
+- 删除不可恢复。这正是宽限期存在的原因；想更保守就把 `graceHours` 调大。
+
+## License
+
+MIT

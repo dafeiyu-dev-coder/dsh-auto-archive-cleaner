@@ -1,0 +1,61 @@
+# dsh-auto-archive-cleaner
+
+> Automatically and permanently delete archived DSH sessions after a grace period: session directory, archive registry and projection cache, all in one pass.
+
+DSH's "archive" only moves a session into the archived set; the session data stays on disk and keeps growing. This plugin checks the archived set on a timer and removes what has been archived long enough.
+
+## What it does
+
+Each round (every 10 minutes by default, with one run 30s after DSH starts):
+
+1. Reads `global.archivedSessionIds` from `~/.dsh/storages/workspace.json`
+2. For sessions archived longer than the grace period (24h by default):
+   - deletes the session directory `~/.dsh/sessions/<workspace>/<session>/`
+   - removes the id from `archivedSessionIds` and from each workspace's `sessionIds`
+   - deletes the projection cache `session_projcache/sessions/<id>.json`
+   - prunes workspace group directories left empty
+3. Sessions still inside the grace period are only registered, never deleted
+
+## Safety
+
+- Only sessions in the archived set are touched; active and non-archived sessions are never affected.
+- **24h grace period**: the first time an archived session is seen, only its timestamp is recorded; deletion waits until the grace period passes.
+- **dryRun**: set `true` to log what would be deleted without deleting anything.
+- **Never clobbers the host**: the registry write is guarded by an mtime check; if DSH wrote it in the meantime, the round is skipped and retried later.
+- All errors are logged, never propagated into DSH.
+
+## Configuration
+
+Override by id in the profile's `cordis.patch.yml`:
+
+```yaml
+- id: auto-archive-cleaner
+  config:
+    enabled: true
+    intervalMinutes: 10
+    startupDelaySeconds: 30
+    graceHours: 24
+    dryRun: false
+```
+
+## Install
+
+```bash
+dsh plugin --profile <profile> add dsh-auto-archive-cleaner
+```
+
+Local bundle during development:
+
+```bash
+dsh plugin --profile <profile> add link:<absolute path>
+```
+
+## Known limits
+
+- DSH's archive set has no timestamp, so the plugin keeps its own first-seen record in `~/.dsh/auto-archive-cleaner/state.json`. Sessions archived before the plugin was installed start their 24h window when the plugin first sees them.
+- A running DSH host may rewrite the archive list from memory; the next round cleans it again, and a restart settles it.
+- Deletion is permanent — that is why the grace period exists. Raise `graceHours` to be more conservative.
+
+## License
+
+MIT

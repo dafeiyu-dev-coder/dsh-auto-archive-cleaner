@@ -1,0 +1,16 @@
+# dsh-auto-archive-cleaner bundle patch
+#
+# 一行 host 插件：定时检查工作区注册表里的「已归档会话」集合，
+# 过了宽限期就删会话目录、清归档注册表、清投影缓存、收走空分组。
+#
+# 默认值按发布版的安全口径给：宽限 24 小时、每 10 分钟检查一次、
+# dryRun 关闭。要观察一轮就先把 dryRun 设成 true。
+- insert:
+    - id: auto-archive-cleaner
+      name: dsh-auto-archive-cleaner
+      config:
+        enabled: true
+        intervalMinutes: 10
+        startupDelaySeconds: 30
+        graceHours: 24
+        dryRun: false
