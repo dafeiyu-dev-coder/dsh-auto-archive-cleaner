@@ -86,6 +86,8 @@ window.__ModuleLoader__.load({
       .aac-panel input[type="checkbox"]{ width:36px; height:20px; appearance:none; border-radius:10px;
         border:1px solid var(--dsh-border, rgba(127,127,127,.4)); background:transparent; position:relative;
         cursor:pointer; transition: background .18s ease, border-color .18s ease; }
+      .aac-panel input.aac-switch:not(:checked){ background: transparent !important; border-color: var(--dsh-border, rgba(127,127,127,.4)) !important; }
+      .aac-panel input.aac-switch:not(:checked)::after{ background: var(--dsh-fg, #888) !important; transform: translateX(0) !important; }
       .aac-panel input[type="checkbox"]::after{ content:''; position:absolute; top:2px; left:2px; width:14px; height:14px;
         border-radius:50%; background:var(--dsh-fg, #888); transition: transform .18s ease, background .18s ease; }
       .aac-panel input[type="checkbox"]:checked{ background:var(--dsh-accent, #4c8dff); border-color:transparent; }
@@ -303,12 +305,15 @@ window.__ModuleLoader__.load({
 
       const toggle = (key, label, tone) => h('div', { className: 'aac-row', style: C.row, key },
         h('span', { style: C.label }, label),
-        h('input', {
-          type: 'checkbox',
-          className: 'aac-switch' + (tone ? ' aac-switch--' + tone : ''),
-          checked: form[key] === true,
-          onChange: (e) => set(key, e.target.checked),
-        }))
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h('input', {
+            type: 'checkbox',
+            className: 'aac-switch' + (tone ? ' aac-switch--' + tone : ''),
+            checked: form[key] === true,
+            onChange: (e) => set(key, e.target.checked),
+          }),
+          h('span', { style: { fontSize: 12, opacity: 0.7, minWidth: 24, textAlign: 'right' } },
+            form[key] === true ? '开' : '关')))
 
       return h('div', { className: 'aac-panel', style: { display: 'grid', gap: 16 } },
         h('style', null, STYLE),
