@@ -474,3 +474,126 @@ test('自动归档不碰白名单里的会话', async () => {
     cleanup(home)
   }
 })
+
+// ---------- HTTP 接口集成测试 ----------
+function startHost(home, config) {
+  let handler = null
+  const logs = []
+  const ctx = {
+    logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
+    effect: (fn) => { fn(); return () => {} },
+    webServer: { register: ({ handler: h }) => { handler = h; return () => {} } },
+    get: () => undefined,
+  }
+  return loadPlugin().then((mod) => {
+    mod.apply(ctx, { home, startupDelaySeconds: 600, intervalMinutes: 600, ...config })
+    const call = async (method, path, body, headers) => {
+      const req = {
+        method,
+        url: path,
+        headers: headers || { 'content-type': 'application/json' },
+        async *[Symbol.asyncIterator]() {
+          if (body !== undefined) yield Buffer.from(JSON.stringify(body))
+        },
+      }
+      let status = 0
+      let payload = null
+      const res = {
+        writeHead: (s) => { status = s },
+        end: (b) => { payload = b ? JSON.parse(b) : null },
+      }
+      await handler(req, res)
+      return { status, payload, logs }
+    }
+    return { call, logs }
+  })
+}
+
+test('接口：state 返回配置', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const r = await host.call('GET', '/auto-archive-cleaner/api/state')
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.ok, true)
+    assert.equal(typeof r.payload.config.graceHours, 'number')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('接口：POST 不带 JSON content-type 会被拒绝', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const r = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: [] }, { 'content-type': 'text/plain' })
+    assert.equal(r.status, 415)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('接口：没有 configEditor 时保存返回 400', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const r = await host.call('POST', '/auto-archive-cleaner/api/config', { dryRun: true })
+    assert.equal(r.status, 400)
+    assert.equal(r.payload.ok, false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('接口：preview 不删除文件', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'pv1')
+    writeRegistry(home, ['session-pv1'])
+    writeState(home, { pv1: Date.now() - 3_600_000 })
+    const host = await startHost(home, { graceHours: 0 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/preview', {})
+    assert.equal(r.status, 200)
+    assert.equal(fs.existsSync(dir), true)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('接口：delete 真的删除选中会话', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'dl1')
+    const logFile = path.join(dir, 'session.v4.jsonl.zstd')
+    const old = new Date(Date.now() - 10 * 60_000)
+    fs.utimesSync(logFile, old, old)
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const r = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['dl1'] })
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.deleted, 1)
+    assert.equal(fs.existsSync(dir), false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('接口：trash 列表与 stats 可用', async () => {
+  const home = makeHome()
+  try {
+    addSession(home, '--w--', 'st1')
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const trash = await host.call('GET', '/auto-archive-cleaner/api/trash')
+    assert.equal(trash.status, 200)
+    assert.equal(Array.isArray(trash.payload.items), true)
+    const stats = await host.call('GET', '/auto-archive-cleaner/api/stats')
+    assert.equal(stats.status, 200)
+    assert.equal(stats.payload.sessions >= 1, true)
+  } finally {
+    cleanup(home)
+  }
+})
