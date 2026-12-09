@@ -1,19 +1,19 @@
 /**
  * dsh-auto-archive-cleaner
  *
- * 定时检查 DSH 工作区注册表里的「已归档会话」集合，把满足宽限期的每个归档会话：
+ * 定时清理 DSH 会话：按「归档宽限期」和(可选的)「闲置天数」两条规则，
  *   1) 从磁盘删掉会话目录（sessions/<workspace>/<id>/）
  *   2) 从 workspace.json 的 global.archivedSessionIds 和各工作区 sessionIds 里移除
  *   3) 删掉对应的会话投影缓存
  *   4) 收走被清空的会话分组目录
  *
  * 安全设计：
- * - 只处理「归档集合」里的会话，绝不碰正在使用或未归档的会话。
- * - 宽限期：第一次看到某个归档 id 时只记录时间，满 graceHours（默认 24 小时）才删，
- *   手滑归档还有后悔的时间。
- * - dryRun 只写日志不删文件，方便先观察一轮。
- * - 注册表写入前做 mtime 守卫：宿主在读取后改过就跳过这一轮，下一轮再来，
- *   不覆盖宿主自己的写入。
+ * - 归档规则只处理「归档集合」里的会话，绝不碰未归档的；宽限期默认 24 小时。
+ * - 闲置规则默认只作用于归档会话；要连未归档的一起删，需显式 idleIncludeActive: true。
+ * - 单轮最多删 maxDeletesPerRun 个（默认 50），避免一次几千个把磁盘打满。
+ * - dryRun 只写日志，不删文件、也不写宽限期状态。
+ * - 注册表写入前做 mtime 守卫：宿主在读取后改过就跳过这一轮。
+ * - 所有路径按实例计算，不用模块级可变状态，避免多实例/热重载串目录。
  * - 任何异常都吞掉并记日志，绝不让插件拖垮宿主。
  * - 没有第三方依赖，只用 node: 内置模块。
  */
@@ -36,22 +36,33 @@ function resolveHome() {
   return join(homedir(), '.dsh')
 }
 
-let HOME = resolveHome()
-let REGISTRY = join(HOME, 'storages', 'workspace.json')
-let SESSIONS = join(HOME, 'sessions')
-let PROJCACHE = join(HOME, 'storages', 'session_projcache', 'sessions')
-let STATE_FILE = join(HOME, 'auto-archive-cleaner', 'state.json')
+/** 为本实例解析出一套路径；config.home / config.sessionsRoot 可覆盖。 */
+function resolvePaths(config) {
+  let home = resolveHome()
+  if (typeof config.home === 'string' && config.home.trim() !== '') home = config.home.trim()
+  let sessions = join(home, 'sessions')
+  if (typeof config.sessionsRoot === 'string' && config.sessionsRoot.trim() !== '') {
+    sessions = config.sessionsRoot.trim()
+  }
+  return {
+    home,
+    registry: join(home, 'storages', 'workspace.json'),
+    sessions,
+    projcache: join(home, 'storages', 'session_projcache', 'sessions'),
+    stateFile: join(home, 'auto-archive-cleaner', 'state.json'),
+  }
+}
 
 const normalize = (id) => String(id).replace(/^session-/, '')
 
-function readRegistry() {
-  const text = readFileSync(REGISTRY, 'utf8')
-  return { json: JSON.parse(text), mtimeMs: statSync(REGISTRY).mtimeMs }
+function readRegistry(paths) {
+  const text = readFileSync(paths.registry, 'utf8')
+  return { json: JSON.parse(text), mtimeMs: statSync(paths.registry).mtimeMs }
 }
 
-function readState() {
+function readState(paths) {
   try {
-    const parsed = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
+    const parsed = JSON.parse(readFileSync(paths.stateFile, 'utf8'))
     if (parsed && typeof parsed === 'object' && parsed.seen && typeof parsed.seen === 'object') {
       return { version: 1, seen: parsed.seen }
     }
@@ -59,26 +70,26 @@ function readState() {
   return { version: 1, seen: {} }
 }
 
-function writeState(state) {
+function writeState(paths, state) {
   try {
-    mkdirSync(dirname(STATE_FILE), { recursive: true })
-    const tmp = `${STATE_FILE}.tmp-${process.pid}`
+    mkdirSync(dirname(paths.stateFile), { recursive: true })
+    const tmp = `${paths.stateFile}.tmp-${process.pid}`
     writeFileSync(tmp, JSON.stringify(state))
-    renameSync(tmp, STATE_FILE)
+    renameSync(tmp, paths.stateFile)
   } catch {}
 }
 
 /** 扫描所有工作区目录，返回 normalized id -> { dir, mtime }（mtime 为会话日志最后写入时间）。 */
-function collectSessionDirs() {
+function collectSessionDirs(paths) {
   const dirs = new Map()
   let workspaces = []
   try {
-    workspaces = readdirSync(SESSIONS, { withFileTypes: true }).filter((e) => e.isDirectory())
+    workspaces = readdirSync(paths.sessions, { withFileTypes: true }).filter((e) => e.isDirectory())
   } catch {
     return dirs
   }
   for (const ws of workspaces) {
-    const wsPath = join(SESSIONS, ws.name)
+    const wsPath = join(paths.sessions, ws.name)
     let children = []
     try {
       children = readdirSync(wsPath, { withFileTypes: true }).filter((e) => e.isDirectory())
@@ -98,10 +109,10 @@ function collectSessionDirs() {
 }
 
 /** 从注册表移除给定 id（只移除这些，保留其他归档项）。 */
-function removeFromRegistry(ids) {
+function removeFromRegistry(paths, ids) {
   const idSet = new Set(ids.map(normalize))
   if (idSet.size === 0) return { changed: false, reason: 'none' }
-  const { json, mtimeMs } = readRegistry()
+  const { json, mtimeMs } = readRegistry(paths)
   let removedIds = 0
   const archived = Array.isArray(json?.global?.archivedSessionIds) ? json.global.archivedSessionIds : []
   json.global.archivedSessionIds = archived.filter((id) => {
@@ -120,10 +131,10 @@ function removeFromRegistry(ids) {
       }
     }
   }
-  if (statSync(REGISTRY).mtimeMs !== mtimeMs) return { changed: false, reason: 'registry-touched' }
-  const tmp = `${REGISTRY}.tmp-${process.pid}`
+  if (statSync(paths.registry).mtimeMs !== mtimeMs) return { changed: false, reason: 'registry-touched' }
+  const tmp = `${paths.registry}.tmp-${process.pid}`
   writeFileSync(tmp, JSON.stringify(json))
-  renameSync(tmp, REGISTRY)
+  renameSync(tmp, paths.registry)
   return { changed: true, removedIds, removedRefs }
 }
 
@@ -144,11 +155,11 @@ function dirSize(root) {
   return total
 }
 
-function pruneEmptyWorkspaceDirs(logger) {
+function pruneEmptyWorkspaceDirs(paths, logger) {
   try {
-    for (const entry of readdirSync(SESSIONS, { withFileTypes: true })) {
+    for (const entry of readdirSync(paths.sessions, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue
-      const wsDir = join(SESSIONS, entry.name)
+      const wsDir = join(paths.sessions, entry.name)
       try {
         if (readdirSync(wsDir).length === 0) rmSync(wsDir, { recursive: true, force: true })
       } catch {}
@@ -158,22 +169,22 @@ function pruneEmptyWorkspaceDirs(logger) {
   }
 }
 
-function cleanup(logger, options) {
+function cleanup(logger, options, paths) {
   const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun } = options
-  if (!existsSync(REGISTRY)) {
-    logger?.info?.(`auto-archive-cleaner: 本机没有 ${REGISTRY}，跳过`)
+  if (!existsSync(paths.registry)) {
+    logger?.info?.(`auto-archive-cleaner: 本机没有 ${paths.registry}，跳过`)
     return
   }
   let ids = []
   try {
-    const { json } = readRegistry()
+    const { json } = readRegistry(paths)
     ids = Array.isArray(json?.global?.archivedSessionIds) ? json.global.archivedSessionIds.slice() : []
   } catch (error) {
     logger?.warn?.(`auto-archive-cleaner: 读不到 workspace.json：${error?.message ?? error}`)
     return
   }
 
-  const state = readState()
+  const state = readState(paths)
   const now = Date.now()
   const graceMs = graceHours * 3_600_000
   const seen = {}
@@ -189,9 +200,9 @@ function cleanup(logger, options) {
     seen[key] = first
     if (now - first >= graceMs) eligible.push(id)
   }
-  if (!dryRun) writeState({ version: 1, seen })
+  if (!dryRun) writeState(paths, { version: 1, seen })
 
-  const dirs = collectSessionDirs()
+  const dirs = collectSessionDirs(paths)
 
   // 规则二：多久没动过就删（只处理非归档会话；归档的走上面的宽限期，避免绕过后悔期）
   // 非归档会话可能正被宿主打开（只是没发消息），所以默认不动，需显式开启 idleIncludeActive。
@@ -249,20 +260,20 @@ function cleanup(logger, options) {
 
   let registry = { changed: false, reason: 'none' }
   try {
-    registry = removeFromRegistry(deletedIds)
+    registry = removeFromRegistry(paths, deletedIds)
   } catch (error) {
     registry = { changed: false, reason: String(error?.message ?? error) }
   }
 
   let cached = 0
   for (const id of deletedIds) {
-    const file = join(PROJCACHE, `${normalize(id)}.json`)
+    const file = join(paths.projcache, `${normalize(id)}.json`)
     try {
       if (existsSync(file)) { rmSync(file, { force: true }); cached += 1 }
     } catch {}
   }
 
-  pruneEmptyWorkspaceDirs(logger)
+  pruneEmptyWorkspaceDirs(paths, logger)
 
   // 已删掉的 id 从状态表里移除；仍在归档集合里的保留它第一次出现的时间
   const deletedKeys = new Set(deletedIds.map(normalize))
@@ -270,10 +281,10 @@ function cleanup(logger, options) {
   for (const [key, ts] of Object.entries(seen)) {
     if (!deletedKeys.has(key)) nextSeen[key] = ts
   }
-  for (const [key, ts] of Object.entries(readState().seen)) {
+  for (const [key, ts] of Object.entries(readState(paths).seen)) {
     if (!deletedKeys.has(key)) nextSeen[key] ??= ts
   }
-  writeState({ version: 1, seen: nextSeen })
+  writeState(paths, { version: 1, seen: nextSeen })
 
   const idleDeleted = targets.filter((t) => !eligibleKeys.has(t.id) && deletedKeys.has(t.id)).length
   logger?.info?.(
@@ -303,20 +314,10 @@ export function apply(ctx, rawConfig) {
     : 50
   const dryRun = config.dryRun === true
   const logger = ctx?.logger ?? console
+  const paths = resolvePaths(config)
 
-  // 多台机器可能把 DSH 数据放在不同位置：允许配置里显式指定。
-  if (typeof config.home === 'string' && config.home.trim() !== '') {
-    HOME = config.home.trim()
-    REGISTRY = join(HOME, 'storages', 'workspace.json')
-    SESSIONS = join(HOME, 'sessions')
-    PROJCACHE = join(HOME, 'storages', 'session_projcache', 'sessions')
-    STATE_FILE = join(HOME, 'auto-archive-cleaner', 'state.json')
-  }
-  if (typeof config.sessionsRoot === 'string' && config.sessionsRoot.trim() !== '') {
-    SESSIONS = config.sessionsRoot.trim()
-  }
   logger?.info?.(
-    `auto-archive-cleaner: 数据目录 ${HOME}，归档宽限 ${graceHours}h，`
+    `auto-archive-cleaner: 数据目录 ${paths.home}，归档宽限 ${graceHours}h，`
     + `闲置删除 ${idleDays > 0 ? (idleIncludeActive ? `${idleDays} 天（含未归档）` : `${idleDays} 天（仅归档会话）`) : '关闭'}`,
   )
 
@@ -326,7 +327,7 @@ export function apply(ctx, rawConfig) {
   const run = () => {
     if (disposed) return
     try {
-      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun })
+      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun }, paths)
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     }
