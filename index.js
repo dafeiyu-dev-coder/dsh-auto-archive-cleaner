@@ -213,6 +213,39 @@ function inRunWindow(start, end, hour) {
   return hour >= start || hour < end
 }
 
+/** 手动删除指定会话（跳过规则，但保留隔离区与注册表清理）。 */
+function manualDelete(paths, ids, options, logger) {
+  const dirs = scanSessions(paths)
+  const deletedIds = []
+  const emptied = new Set()
+  let deleted = 0
+  let bytes = 0
+  for (const raw of ids) {
+    const id = normalize(raw)
+    const dir = dirs.get(id)
+    if (!dir) { deletedIds.push(id); continue }
+    if (!findSessionLog(dir)) continue
+    try {
+      const size = dirSize(dir)
+      if (options.trashDays > 0) moveToTrash(dir, paths.trash, id, logger)
+      else rmSync(dir, { recursive: true, force: true })
+      deleted += 1
+      bytes += size
+      deletedIds.push(id)
+      emptied.add(dirname(dir))
+    } catch (error) {
+      logger?.warn?.(`auto-archive-cleaner: 手动删除 ${id} 失败：${error?.message ?? error}`)
+    }
+  }
+  let registry = { changed: false, reason: 'none' }
+  try { registry = removeFromRegistry(paths, deletedIds) } catch (error) { registry = { changed: false, reason: String(error?.message ?? error) } }
+  for (const id of deletedIds) {
+    try { rmSync(join(paths.projcache, `${normalize(id)}.json`), { force: true }) } catch {}
+  }
+  pruneEmptyWorkspaceDirs(paths, logger, emptied)
+  return { deleted, bytes, registry }
+}
+
 /** 跨进程锁：多开或热重载时同一份数据只允许一轮清理，避免注册表互相覆盖。 */
 function acquireLock(paths, logger) {
   const lockFile = join(dirname(paths.stateFile), 'run.lock')
@@ -722,6 +755,53 @@ export function apply(ctx, rawConfig) {
             let history = []
             try { history = readState(paths).history || [] } catch {}
             sendJson(res, 200, { ok: true, history })
+            return
+          }
+          if (req.method === 'GET' && action === 'candidates') {
+            const dirs = scanSessions(paths)
+            let archivedSet = new Set()
+            try {
+              const { json } = readRegistry(paths)
+              const list = Array.isArray(json?.global?.archivedSessionIds) ? json.global.archivedSessionIds : []
+              archivedSet = new Set(list.map(normalize))
+            } catch {}
+            const items = []
+            for (const [id, dir] of dirs) {
+              const mtime = sessionLogMtime(dir)
+              if (!mtime) continue
+              items.push({
+                id,
+                workspace: dirname(dir).split(/[\\/]/).pop(),
+                ageDays: Math.max(0, Math.floor((Date.now() - mtime) / 86_400_000)),
+                size: dirSize(dir),
+                archived: archivedSet.has(id),
+              })
+            }
+            items.sort((a, b) => b.ageDays - a.ageDays)
+            sendJson(res, 200, { ok: true, items: items.slice(0, 100) })
+            return
+          }
+          if (req.method === 'POST' && action === 'delete') {
+            const body = await readBody(req)
+            const ids = Array.isArray(body && body.ids) ? body.ids.filter((x) => typeof x === 'string') : []
+            if (ids.length === 0) {
+              sendJson(res, 400, { ok: false, error: '没有选中任何会话' })
+              return
+            }
+            const release = acquireLock(paths, logger)
+            if (!release) {
+              sendJson(res, 409, { ok: false, error: '另一个实例正在清理，稍后再试' })
+              return
+            }
+            let result
+            try { result = manualDelete(paths, ids, { trashDays }, logger) } finally { release() }
+            sendJson(res, 200, {
+              ok: true,
+              deleted: result.deleted,
+              bytes: result.bytes,
+              registry: result.registry,
+              logs: [`手动删除 ${result.deleted} 个，${(result.bytes / 1048576).toFixed(1)} MB`],
+            })
             return
           }
           if (req.method === 'GET' && action === 'stats') {

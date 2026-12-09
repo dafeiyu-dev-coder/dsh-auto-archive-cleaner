@@ -81,6 +81,8 @@ window.__ModuleLoader__.load({
       const [trash, setTrash] = React.useState([])
       const [stats, setStats] = React.useState(null)
       const [history, setHistory] = React.useState([])
+      const [cands, setCands] = React.useState([])
+      const [picked, setPicked] = React.useState({})
       const [busy, setBusy] = React.useState(false)
 
       const loadTrash = () => {
@@ -104,6 +106,32 @@ window.__ModuleLoader__.load({
           .catch(() => {})
       }
 
+      const loadCands = () => {
+        fetch(`${API}/candidates`, { credentials: 'same-origin' })
+          .then((r) => r.json())
+          .then((j) => { if (j && j.ok) setCands(j.items || []) })
+          .catch(() => {})
+      }
+
+      const deletePicked = () => {
+        const ids = Object.keys(picked).filter((id) => picked[id])
+        if (ids.length === 0) { setStatus('先勾选要删的会话'); return }
+        setBusy(true)
+        fetch(`${API}/delete`, {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ids }),
+        })
+          .then((r) => r.json())
+          .then((j) => {
+            setBusy(false)
+            if (j && j.ok) { setStatus(`已删除 ${j.deleted} 个`); setPicked({}); setLogs(j.logs || []) }
+            else setStatus(`删除失败：${(j && j.error) || '未知错误'}`)
+            loadCands(); loadStats(); loadTrash(); loadHistory()
+          })
+          .catch((e) => { setBusy(false); setStatus(`删除失败：${String(e && e.message || e)}`) })
+      }
+
       const restore = (name) => {
         setBusy(true)
         fetch(`${API}/restore`, {
@@ -118,6 +146,7 @@ window.__ModuleLoader__.load({
             loadTrash()
         loadStats()
         loadHistory()
+        loadCands()
           })
           .catch((e) => { setBusy(false); setStatus(`恢复失败：${String(e && e.message || e)}`) })
       }
@@ -252,6 +281,17 @@ window.__ModuleLoader__.load({
             h('div', { style: C.section }, '最近清理'),
             ...history.slice(-5).reverse().map((item, i) => h('div', { style: C.hint, key: String(item.at) + i },
               `${new Date(item.at).toLocaleString()} · 删 ${item.deleted} 个 · ${(item.bytes / 1048576).toFixed(1)} MB${item.idle ? `（闲置 ${item.idle}）` : ''}`)),
+          )) : null,
+        cands.length > 0 ? h('div', { style: C.card },
+          h('div', { style: { display: 'grid', gap: 8 } },
+            h('div', { style: C.section }, '手动清理（最旧的在前）'),
+            h('div', { style: C.hint }, '勾选后点「删除所选」，会走隔离区和注册表清理；白名单不参与手动删除。'),
+            ...cands.slice(0, 20).map((c) => h('label', { style: { ...C.row, justifyContent: 'flex-start', gap: 8, cursor: 'pointer' }, key: c.id },
+              h('input', { type: 'checkbox', checked: picked[c.id] === true, onChange: (e) => setPicked((prev) => ({ ...prev, [c.id]: e.target.checked })) }),
+              h('span', { style: { fontSize: 13 } }, `${c.id} · ${c.workspace} · ${c.ageDays} 天没动 · ${(c.size / 1048576).toFixed(1)} MB${c.archived ? ' · 已归档' : ''}`))),
+            h('div', { style: { display: 'flex', gap: 10 } },
+              h('button', { style: C.btn, disabled: busy, onClick: deletePicked }, '删除所选'),
+              h('button', { style: C.btnGhost, disabled: busy, onClick: loadCands }, '刷新候选')),
           )) : null,
         stats ? h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 8 } },
