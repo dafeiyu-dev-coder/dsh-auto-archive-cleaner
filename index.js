@@ -348,13 +348,21 @@ function compilePatterns(list) {
   return list
     .filter((s) => typeof s === 'string' && s.trim() !== '')
     .map((s) => {
-      try { return new RegExp(s, 'i') } catch { return s.trim() }
+      const raw = s.trim()
+      // 含反斜杠的基本都是 Windows 路径：按字面量匹配，否则 \插 会被当成正则转义而匹配失败
+      if (raw.includes('\\')) return raw
+      try { return new RegExp(raw, 'i') } catch { return raw }
     })
 }
 
 function matchesAny(text, patterns) {
+  const lower = String(text).toLowerCase()
   for (const p of patterns) {
-    if (p instanceof RegExp) { if (p.test(text)) return true } else if (text.includes(p)) return true
+    if (p instanceof RegExp) {
+      if (p.test(text)) return true
+    } else if (lower.includes(String(p).toLowerCase())) {
+      return true
+    }
   }
   return false
 }

@@ -405,3 +405,26 @@ test('恢复会话会重新挂回工作区', async () => {
     cleanup(home)
   }
 })
+
+test('工作区路径白名单带反斜杠也能命中', async () => {
+  const home = makeHome()
+  try {
+    const wsDir = '--D-~63D2~4EF6--'
+    const dir = path.join(home, 'sessions', wsDir, 'session-wpath')
+    fs.mkdirSync(dir, { recursive: true })
+    const log = path.join(dir, 'session.v4.jsonl.zstd')
+    fs.writeFileSync(log, Buffer.alloc(100))
+    const old = new Date(Date.now() - 30 * 86_400_000)
+    fs.utimesSync(log, old, old)
+    fs.mkdirSync(path.join(home, 'storages'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'storages', 'workspace.json'), JSON.stringify({
+      unit: { name: 'workspace', version: 2 },
+      global: { archivedSessionIds: [] },
+      tables: { workspaces: { r1: { path: 'D:\\插件', title: '插件', sessionIds: ['session-wpath'] } } },
+    }))
+    await runOnce(home, { idleDays: 7, idleIncludeActive: true, protect: { workspaces: ['D:\\插件'] } })
+    assert.equal(fs.existsSync(dir), true, '路径白名单应保护整个工作区')
+  } finally {
+    cleanup(home)
+  }
+})
