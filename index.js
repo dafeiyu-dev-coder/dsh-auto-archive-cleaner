@@ -176,11 +176,13 @@ function cleanup(logger, options) {
 
   const dirs = collectSessionDirs()
 
-  // 规则二：多久没动过就删（不限归档，active 会话因为一直在写不会命中）
+  // 规则二：多久没动过就删（只处理非归档会话；归档的走上面的宽限期，避免绕过后悔期）
   const idle = []
   if (idleDays > 0) {
     const idleMs = idleDays * 86_400_000
+    const archivedKeys = new Set(ids.map(normalize))
     for (const [id, info] of dirs) {
+      if (archivedKeys.has(id)) continue
       if (info.mtime > 0 && now - info.mtime >= idleMs) idle.push(id)
     }
   }
