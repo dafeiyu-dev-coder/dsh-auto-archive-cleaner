@@ -278,7 +278,8 @@ function filterProtected(targets, protect, workspaceIndex) {
 /** 把会话目录挪进隔离区；跨盘时退化为复制再删。 */
 function moveToTrash(dir, trashRoot, id, logger) {
   mkdirSync(trashRoot, { recursive: true })
-  const target = join(trashRoot, `${Date.now()}-${id}`)
+  const ws = dirname(dir).split(/[\\/]/).pop()
+  const target = join(trashRoot, `${Date.now()}__${ws}__${id}`)
   try {
     renameSync(dir, target)
     return target
@@ -292,6 +293,26 @@ function moveToTrash(dir, trashRoot, id, logger) {
       throw copyError
     }
   }
+}
+
+/** 解析隔离区条目名：time__workspace__id */
+function parseTrashName(name) {
+  const parts = String(name).split('__')
+  if (parts.length < 3) return null
+  return { at: Number(parts[0]), workspace: parts[1], id: parts.slice(2).join('__') }
+}
+
+/** 把隔离区条目挪回原工作区；目标已存在则拒绝。 */
+function restoreFromTrash(paths, name) {
+  const meta = parseTrashName(name)
+  if (!meta) return { ok: false, error: '无法识别的隔离区条目' }
+  const src = join(paths.trash, name)
+  if (!existsSync(src)) return { ok: false, error: '条目不存在' }
+  const dest = join(paths.sessions, meta.workspace, `session-${meta.id}`)
+  if (existsSync(dest)) return { ok: false, error: '原位置已有同名会话，未覆盖' }
+  mkdirSync(dirname(dest), { recursive: true })
+  try { renameSync(src, dest) } catch { cpSync(src, dest, { recursive: true }); rmSync(src, { recursive: true, force: true }) }
+  return { ok: true, dest }
 }
 
 /** 清掉隔离区里超过 keepDays 的旧条目。 */
@@ -679,6 +700,28 @@ export function apply(ctx, rawConfig) {
             sendJson(res, 200, { ok: true })
             return
           }
+          if (req.method === 'GET' && action === 'trash') {
+            const items = []
+            try {
+              for (const entry of readdirSync(paths.trash, { withFileTypes: true })) {
+                const meta = parseTrashName(entry.name)
+                if (!meta) continue
+                const full = join(paths.trash, entry.name)
+                let ageDays = 0
+                try { ageDays = Math.max(0, Math.floor((Date.now() - statSync(full).mtimeMs) / 86_400_000)) } catch {}
+                items.push({ name: entry.name, id: meta.id, workspace: meta.workspace, ageDays, size: entry.isDirectory() ? dirSize(full) : 0 })
+              }
+            } catch {}
+            items.sort((a, b) => b.name.localeCompare(a.name))
+            sendJson(res, 200, { ok: true, items })
+            return
+          }
+          if (req.method === 'POST' && action === 'restore') {
+            const body = await readBody(req)
+            const result = restoreFromTrash(paths, String(body && body.name || ''))
+            sendJson(res, result.ok ? 200 : 400, result)
+            return
+          }
           sendJson(res, 404, { ok: false, error: 'unknown endpoint' })
         } catch (error) {
           sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
@@ -718,3 +761,5 @@ export function apply(ctx, rawConfig) {
     if (timer) clearInterval(timer)
   }, 'auto-archive-cleaner: timer')
 }
+
+export const __test = { moveToTrash, restoreFromTrash, parseTrashName }

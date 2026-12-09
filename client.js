@@ -76,10 +76,35 @@ window.__ModuleLoader__.load({
       const [form, setForm] = React.useState(null)
       const [status, setStatus] = React.useState('')
       const [logs, setLogs] = React.useState([])
+      const [trash, setTrash] = React.useState([])
       const [busy, setBusy] = React.useState(false)
+
+      const loadTrash = () => {
+        fetch(`${API}/trash`, { credentials: 'same-origin' })
+          .then((r) => r.json())
+          .then((j) => { if (j && j.ok) setTrash(j.items || []) })
+          .catch(() => {})
+      }
+
+      const restore = (name) => {
+        setBusy(true)
+        fetch(`${API}/restore`, {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name }),
+        })
+          .then((r) => r.json())
+          .then((j) => {
+            setBusy(false)
+            setStatus(j && j.ok ? '已恢复' : `恢复失败：${(j && j.error) || '未知错误'}`)
+            loadTrash()
+          })
+          .catch((e) => { setBusy(false); setStatus(`恢复失败：${String(e && e.message || e)}`) })
+      }
 
       React.useEffect(() => {
         let alive = true
+        loadTrash()
         fetch(`${API}/state`, { credentials: 'same-origin' })
           .then((r) => r.json())
           .then((j) => {
@@ -202,6 +227,15 @@ window.__ModuleLoader__.load({
                 borderRadius: 8, background: 'color-mix(in srgb, currentColor 6%, transparent)' },
             }, logs.join('\n')) : null,
           )),
+        h('div', { style: C.card },
+          h('div', { style: { display: 'grid', gap: 10 } },
+            h('div', { style: C.section }, '隔离区'),
+            trash.length === 0
+              ? h('div', { style: C.hint }, '隔离区是空的。把「隔离区保留天数」设成大于 0，删除的会话会先放这里，过期才真删。')
+              : trash.slice(0, 20).map((item) => h('div', { style: C.row, key: item.name },
+                  h('span', { style: { fontSize: 13 } },
+                    `${item.id} · ${item.workspace} · ${item.ageDays} 天前 · ${(item.size / 1048576).toFixed(1)} MB`),
+                  h('button', { style: C.btnGhost, disabled: busy, onClick: () => restore(item.name) }, '恢复'))))),
       )
     }
 
