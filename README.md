@@ -35,11 +35,19 @@ DSH 的「归档」只是把会话收进归档集合，磁盘上的会话记录�
     intervalMinutes: 10      # 检查间隔（分钟）
     startupDelaySeconds: 30  # 启动后多久先跑一次
     graceHours: 24           # 归档后保留多少小时才删
+    idleDays: 0              # 多久没动过就删（>0 才启用，默认关闭）
     dryRun: false            # true = 只记日志不删除
     # 多台电脑：DSH 数据目录不一样时显式指定，缺省自动探测
     # home: D:/somewhere/.dsh
     # sessionsRoot: D:/somewhere/.dsh/sessions
 ```
+
+两条删除规则可以同时开：
+
+1. **归档宽限**：进入归档集合后满 `graceHours` 小时再删，给后悔期。
+2. **闲置删除**：会话日志超过 `idleDays` 天没有写入就删，不管有没有归档。正在聊的会话一直在写，不会命中。默认关闭，需要时再填天数。
+
+建议先设 `dryRun: true` 跑一天，看日志里“将删除”的名单合不合心意，再关掉 dryRun 真删。
 
 数据目录的探测顺序是 `DSH_HOME` 环境变量 → `DSH_PROFILE_DIR` 的上一级 → `~/.dsh`。宿主机没有 `storages/workspace.json` 时插件只记一行日志并跳过，不会报错。
 

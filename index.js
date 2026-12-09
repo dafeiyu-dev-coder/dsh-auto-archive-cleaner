@@ -68,7 +68,7 @@ function writeState(state) {
   } catch {}
 }
 
-/** 扫描所有工作区目录，返回 normalized id -> 会话目录绝对路径。 */
+/** 扫描所有工作区目录，返回 normalized id -> { dir, mtime }（mtime 为会话日志最后写入时间）。 */
 function collectSessionDirs() {
   const dirs = new Map()
   let workspaces = []
@@ -87,7 +87,11 @@ function collectSessionDirs() {
     }
     for (const child of children) {
       const dir = join(wsPath, child.name)
-      if (existsSync(join(dir, 'session.v4.jsonl.zstd'))) dirs.set(normalize(child.name), dir)
+      const logFile = join(dir, 'session.v4.jsonl.zstd')
+      if (!existsSync(logFile)) continue
+      let mtime = 0
+      try { mtime = statSync(logFile).mtimeMs } catch {}
+      dirs.set(normalize(child.name), { dir, mtime })
     }
   }
   return dirs
@@ -138,7 +142,7 @@ function pruneEmptyWorkspaceDirs(logger) {
 }
 
 function cleanup(logger, options) {
-  const { graceHours, dryRun } = options
+  const { graceHours, dryRun, idleDays } = options
   if (!existsSync(REGISTRY)) {
     logger?.info?.(`auto-archive-cleaner: 本机没有 ${REGISTRY}，跳过`)
     return
@@ -170,33 +174,49 @@ function cleanup(logger, options) {
   }
   writeState({ version: 1, seen })
 
-  if (ids.length === 0) return
-  const waiting = ids.length - eligible.length
-  if (eligible.length === 0) {
-    logger?.info?.(`auto-archive-cleaner: ${waiting} 个归档会话在宽限期内（${graceHours}h），暂不处理`)
+  const dirs = collectSessionDirs()
+
+  // 规则二：多久没动过就删（不限归档，active 会话因为一直在写不会命中）
+  const idle = []
+  if (idleDays > 0) {
+    const idleMs = idleDays * 86_400_000
+    for (const [id, info] of dirs) {
+      if (info.mtime > 0 && now - info.mtime >= idleMs) idle.push(id)
+    }
+  }
+
+  const eligibleKeys = new Set(eligible.map(normalize))
+  const targets = [
+    ...eligible.map((id) => ({ id: normalize(id), label: `归档宽限 ${graceHours}h 已到` })),
+    ...idle.filter((id) => !eligibleKeys.has(id)).map((id) => ({ id, label: `闲置 ${idleDays} 天` })),
+  ]
+
+  if (targets.length === 0) {
+    if (ids.length > 0) {
+      logger?.info?.(`auto-archive-cleaner: ${ids.length - eligible.length} 个归档会话在宽限期内（${graceHours}h），暂不处理`)
+    }
     return
   }
 
-  const dirs = collectSessionDirs()
   let deleted = 0
   let bytes = 0
   const deletedIds = []
-  for (const id of eligible) {
-    const dir = dirs.get(normalize(id))
+  for (const target of targets) {
+    const info = dirs.get(target.id)
     if (dryRun) {
-      logger?.info?.(`auto-archive-cleaner: [dryRun] 将删除 ${id}${dir ? ` (${dir})` : '（目录不存在）'}`)
+      logger?.info?.(`auto-archive-cleaner: [dryRun] 将删除 ${target.id}（${target.label}）${info ? ` ${info.dir}` : '（目录不存在）'}`)
       continue
     }
-    if (!dir) { deletedIds.push(id); continue }
+    if (!info) { deletedIds.push(target.id); continue }
     try {
       let size = 0
-      try { size = statSync(join(dir, 'session.v4.jsonl.zstd')).size } catch {}
-      rmSync(dir, { recursive: true, force: true })
+      try { size = statSync(join(info.dir, 'session.v4.jsonl.zstd')).size } catch {}
+      rmSync(info.dir, { recursive: true, force: true })
       deleted += 1
       bytes += size
-      deletedIds.push(id)
+      deletedIds.push(target.id)
     } catch (error) {
-      logger?.warn?.(`auto-archive-cleaner: 删除 ${id} 失败：${error?.message ?? error}`)
+      logger?.warn?.(`auto-archive-cleaner: 删除 ${target.id} 失败：${error?.message ?? error}`)
     }
   }
 
@@ -220,18 +240,21 @@ function cleanup(logger, options) {
   pruneEmptyWorkspaceDirs(logger)
 
   // 已删掉的 id 从状态表里移除；仍在归档集合里的保留它第一次出现的时间
+  const deletedKeys = new Set(deletedIds.map(normalize))
   const nextSeen = {}
   for (const [key, ts] of Object.entries(seen)) {
-    if (!deletedIds.some((id) => normalize(id) === key)) nextSeen[key] = ts
+    if (!deletedKeys.has(key)) nextSeen[key] = ts
   }
   for (const [key, ts] of Object.entries(readState().seen)) {
-    if (!deletedIds.some((id) => normalize(id) === key)) nextSeen[key] ??= ts
+    if (!deletedKeys.has(key)) nextSeen[key] ??= ts
   }
   writeState({ version: 1, seen: nextSeen })
 
+  const idleDeleted = targets.filter((t) => !eligibleKeys.has(t.id) && deletedKeys.has(t.id)).length
   logger?.info?.(
-    `auto-archive-cleaner: 归档 ${ids.length} 个（宽限 ${graceHours}h），删除 ${deleted} 个`
-    + `（${(bytes / 1048576).toFixed(1)}MB），注册表${registry.changed ? '已清理' : '未改动(' + registry.reason + ')'}，缓存 ${cached} 个`,
+    `auto-archive-cleaner: 归档 ${ids.length} 个（宽限 ${graceHours}h）+ 闲置 ${idle.length} 个（${idleDays} 天），`
+    + `删除 ${deleted} 个（${(bytes / 1048576).toFixed(1)}MB，其中闲置 ${idleDeleted} 个），`
+    + `注册表${registry.changed ? '已清理' : '未改动(' + registry.reason + ')'}，缓存 ${cached} 个`,
   )
 }
 
@@ -248,6 +271,7 @@ export function apply(ctx, rawConfig) {
     ? config.startupDelaySeconds
     : 30
   const graceHours = Number.isFinite(config.graceHours) && config.graceHours >= 0 ? config.graceHours : 24
+  const idleDays = Number.isFinite(config.idleDays) && config.idleDays > 0 ? config.idleDays : 0
   const dryRun = config.dryRun === true
   const logger = ctx?.logger ?? console
 
@@ -262,7 +286,7 @@ export function apply(ctx, rawConfig) {
   if (typeof config.sessionsRoot === 'string' && config.sessionsRoot.trim() !== '') {
     SESSIONS = config.sessionsRoot.trim()
   }
-  logger?.info?.(`auto-archive-cleaner: 数据目录 ${HOME}`)
+  logger?.info?.(`auto-archive-cleaner: 数据目录 ${HOME}，归档宽限 ${graceHours}h，闲置删除 ${idleDays > 0 ? idleDays + ' 天' : '关闭'}`)
 
   let disposed = false
   let timer
@@ -270,7 +294,7 @@ export function apply(ctx, rawConfig) {
   const run = () => {
     if (disposed) return
     try {
-      cleanup(logger, { graceHours, dryRun })
+      cleanup(logger, { graceHours, dryRun, idleDays })
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     }

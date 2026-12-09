@@ -35,11 +35,19 @@ Override by id in the profile's `cordis.patch.yml`:
     intervalMinutes: 10
     startupDelaySeconds: 30
     graceHours: 24
+    idleDays: 0
     dryRun: false
     # Multi-machine: point at this host's DSH data dir explicitly, or let it autodetect
     # home: D:/somewhere/.dsh
     # sessionsRoot: D:/somewhere/.dsh/sessions
 ```
+
+Two delete rules can run together:
+
+1. **Archive grace** — delete `graceHours` after the session enters the archived set, so an accidental archive stays recoverable.
+2. **Idle delete** — delete sessions whose log has not been written for `idleDays` days, archived or not. The conversation you are in keeps writing, so it never matches. Off by default; set a day count to enable.
+
+Try `dryRun: true` for a day and read the "would delete" list before switching it off.
 
 The data directory is resolved as `DSH_HOME` → the parent of `DSH_PROFILE_DIR` → `~/.dsh`. When the host has no `storages/workspace.json`, the plugin logs one line and skips instead of failing.
 
