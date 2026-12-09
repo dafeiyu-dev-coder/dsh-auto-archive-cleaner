@@ -224,3 +224,72 @@ test('非会话目录不会被误删', async () => {
     cleanup(home)
   }
 })
+
+test('没有日志的会话目录会退避，不会每轮重试', async () => {
+  const home = makeHome()
+  try {
+    const odd = path.join(home, 'sessions', '--w--', 'session-nolog')
+    fs.mkdirSync(odd, { recursive: true })
+    fs.writeFileSync(path.join(odd, 'notes.txt'), 'x')
+    writeRegistry(home, ['session-nolog'])
+    writeState(home, { nolog: Date.now() - 3_600_000 })
+    const logs = await runOnce(home, { graceHours: 0 })
+    assert.equal(fs.existsSync(odd), true)
+    const state = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.ok(Number(state.retry.nolog) > Date.now(), '应写入退避时间')
+    assert.ok(logs.some((l) => l.includes('删除失败')), '应有一条合并的失败日志')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('BOM 不会让注册表和状态读不出来', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'bom1')
+    fs.mkdirSync(path.join(home, 'storages'), { recursive: true })
+    const body = JSON.stringify({ unit: { name: 'workspace', version: 2 }, global: { archivedSessionIds: ['session-bom1'] }, tables: { workspaces: {} } })
+    fs.writeFileSync(path.join(home, 'storages', 'workspace.json'), `\uFEFF${body}`, 'utf8')
+    fs.mkdirSync(path.join(home, 'auto-archive-cleaner'), { recursive: true })
+    const state = JSON.stringify({ version: 1, seen: { bom1: Date.now() - 3_600_000 }, retry: {}, pendingCleanup: [] })
+    fs.writeFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), `\uFEFF${state}`, 'utf8')
+    await runOnce(home, { graceHours: 0 })
+    assert.equal(fs.existsSync(dir), false, '带 BOM 也应正常删除')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('上一轮遗留的注册表条目会被补清', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, ['session-ghost'])
+    writeState(home, {}, {})
+    const st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    st.pendingCleanup = ['ghost']
+    fs.writeFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), JSON.stringify(st), 'utf8')
+    const logs = await runOnce(home, { graceHours: 24 })
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, [])
+    assert.ok(logs.some((l) => l.includes('补清')), '应记录补清日志')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('keepRecent 保护最近的会话', async () => {
+  const home = makeHome()
+  try {
+    const dirs = []
+    for (const [id, age] of [['k1', 30], ['k2', 20], ['k3', 10]]) {
+      dirs.push(addSession(home, '--w--', id, age))
+    }
+    writeRegistry(home, [])
+    await runOnce(home, { idleDays: 7, idleIncludeActive: true, keepRecent: 1 })
+    assert.equal(fs.existsSync(dirs[2]), true, '最近的一个应保留')
+    assert.equal(fs.existsSync(dirs[0]), false, '最旧的应删除')
+  } finally {
+    cleanup(home)
+  }
+})
+
