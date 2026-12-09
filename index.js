@@ -1,4 +1,4 @@
-/**
+﻿/**
  * dsh-auto-archive-cleaner
  *
  * 定时清理 DSH 会话：按「归档宽限期」和(可选的)「闲置天数」两条规则，
@@ -203,7 +203,7 @@ function pruneEmptyWorkspaceDirs(paths, logger, onlyDirs) {
 }
 
 function cleanup(logger, options, paths) {
-  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun } = options
+  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent } = options
   if (!existsSync(paths.registry)) {
     logger?.info?.(`auto-archive-cleaner: 本机没有 ${paths.registry}，跳过`)
     return
@@ -260,14 +260,21 @@ function cleanup(logger, options, paths) {
     for (const [id, dir] of dirs) {
       if (archivedKeys.has(id)) continue
       const mtime = sessionLogMtime(dir)
-      if (mtime && now - mtime >= idleMs) idle.push(id)
+      if (mtime && now - mtime >= idleMs) idle.push({ id, mtime })
     }
   }
+  // keepRecent：最近动过的 N 个会话永远不按闲置删，给“手滑把天数设太小”留条后路
+  let idleKeep = idle.slice()
+  if (keepRecent > 0 && idleKeep.length > 0) {
+    idleKeep.sort((a, b) => b.mtime - a.mtime)
+    idleKeep = idleKeep.slice(Math.min(keepRecent, idleKeep.length))
+  }
+  const idleIds = idleKeep.map((x) => x.id)
 
   const eligibleKeys = new Set(eligible.map(normalize))
   const targets = [
     ...eligible.map((id) => ({ id: normalize(id), label: `归档宽限 ${graceHours}h 已到` })),
-    ...idle.filter((id) => !eligibleKeys.has(id)).map((id) => ({ id, label: `闲置 ${idleDays} 天` })),
+    ...idleIds.filter((id) => !eligibleKeys.has(id)).map((id) => ({ id, label: `闲置 ${idleDays} 天` })),
   ]
 
   if (targets.length === 0) {
@@ -402,6 +409,7 @@ export function apply(ctx, rawConfig) {
   const graceHours = Number.isFinite(config.graceHours) && config.graceHours >= 0 ? config.graceHours : 24
   const idleDays = Number.isFinite(config.idleDays) && config.idleDays > 0 ? config.idleDays : 0
   const idleIncludeActive = config.idleIncludeActive === true
+  const keepRecent = Number.isFinite(config.keepRecent) && config.keepRecent > 0 ? Math.floor(config.keepRecent) : 0
   const maxDeletesPerRun = Number.isFinite(config.maxDeletesPerRun) && config.maxDeletesPerRun >= 0
     ? Math.floor(config.maxDeletesPerRun)
     : 50
@@ -424,7 +432,7 @@ export function apply(ctx, rawConfig) {
   const run = () => {
     if (disposed) return
     try {
-      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun }, paths)
+      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent }, paths)
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     }
