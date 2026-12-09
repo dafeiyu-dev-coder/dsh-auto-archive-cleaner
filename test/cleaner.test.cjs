@@ -301,6 +301,22 @@ test('容量上限按最旧的先删', async () => {
   }
 })
 
+test('执行窗口之外不跑定时清理', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'win1')
+    writeRegistry(home, ['session-win1'])
+    writeState(home, { win1: Date.now() - 3_600_000 })
+    const hour = new Date().getHours()
+    const start = (hour + 2) % 24
+    const end = (hour + 3) % 24
+    await runOnce(home, { graceHours: 0, runHoursStart: start, runHoursEnd: end })
+    assert.equal(fs.existsSync(dir), true, '窗口外不应删除')
+  } finally {
+    cleanup(home)
+  }
+})
+
 test('keepRecent 保护最近的会话', async () => {
   const home = makeHome()
   try {

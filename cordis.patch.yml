@@ -19,6 +19,8 @@
         trashDays: 0           # >0 时先移进隔离区，保留这么多天再真删
         maxTotalMB: 0          # 会话总量超过这个 MB 就按最旧优先清（0=关闭）
         minFreeGB: 0           # 磁盘剩余低于这个 GB 就按最旧优先清（0=关闭）
+        # runHoursStart: 2     # 只在 2 点到 6 点之间跑（-1 或不填=全天）
+        # runHoursEnd: 6
         # 白名单：字符串按正则匹配（大小写不敏感），命中永不删除
         # protect:
         #   ids: ['^session-important']

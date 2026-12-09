@@ -204,6 +204,14 @@ function pruneEmptyWorkspaceDirs(paths, logger, onlyDirs) {
   }
 }
 
+/** 执行窗口：start=end 视为全天；跨零点自动包一圈。 */
+function inRunWindow(start, end, hour) {
+  if (start < 0 || end < 0) return true
+  if (start === end) return true
+  if (start < end) return hour >= start && hour < end
+  return hour >= start || hour < end
+}
+
 /** 跨进程锁：多开或热重载时同一份数据只允许一轮清理，避免注册表互相覆盖。 */
 function acquireLock(paths, logger) {
   const lockFile = join(dirname(paths.stateFile), 'run.lock')
@@ -613,6 +621,8 @@ export function apply(ctx, rawConfig) {
   const trashDays = Number.isFinite(config.trashDays) && config.trashDays > 0 ? Math.floor(config.trashDays) : 0
   const maxTotalMB = Number.isFinite(config.maxTotalMB) && config.maxTotalMB > 0 ? Math.floor(config.maxTotalMB) : 0
   const minFreeGB = Number.isFinite(config.minFreeGB) && config.minFreeGB > 0 ? Number(config.minFreeGB) : 0
+  const runHoursStart = Number.isInteger(config.runHoursStart) ? Math.min(23, Math.max(0, config.runHoursStart)) : -1
+  const runHoursEnd = Number.isInteger(config.runHoursEnd) ? Math.min(23, Math.max(0, config.runHoursEnd)) : -1
   const maxDeletesPerRun = Number.isFinite(config.maxDeletesPerRun) && config.maxDeletesPerRun >= 0
     ? Math.floor(config.maxDeletesPerRun)
     : 50
@@ -641,6 +651,8 @@ export function apply(ctx, rawConfig) {
     trashDays,
     maxTotalMB,
     minFreeGB,
+    runHoursStart,
+    runHoursEnd,
     maxDeletesPerRun,
     dryRun,
     protect: protect && typeof protect === 'object'
@@ -774,6 +786,7 @@ export function apply(ctx, rawConfig) {
 
   const run = () => {
     if (disposed) return
+    if (!inRunWindow(runHoursStart, runHoursEnd, new Date().getHours())) return
     let release = null
     try {
       release = acquireLock(paths, logger)

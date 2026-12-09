@@ -33,6 +33,8 @@ window.__ModuleLoader__.load({
       ['trashDays', '隔离区保留天数（0=直接删）'],
       ['maxTotalMB', '会话总量上限 MB（0=关闭）'],
       ['minFreeGB', '磁盘剩余下限 GB（0=关闭）'],
+      ['runHoursStart', '执行窗口开始小时（-1=全天）'],
+      ['runHoursEnd', '执行窗口结束小时（-1=全天）'],
     ]
 
     const SWITCHES = [
