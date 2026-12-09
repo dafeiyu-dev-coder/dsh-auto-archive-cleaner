@@ -77,12 +77,20 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = React.useState('')
       const [logs, setLogs] = React.useState([])
       const [trash, setTrash] = React.useState([])
+      const [stats, setStats] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
 
       const loadTrash = () => {
         fetch(`${API}/trash`, { credentials: 'same-origin' })
           .then((r) => r.json())
           .then((j) => { if (j && j.ok) setTrash(j.items || []) })
+          .catch(() => {})
+      }
+
+      const loadStats = () => {
+        fetch(`${API}/stats`, { credentials: 'same-origin' })
+          .then((r) => r.json())
+          .then((j) => { if (j && j.ok) setStats(j) })
           .catch(() => {})
       }
 
@@ -98,6 +106,7 @@ window.__ModuleLoader__.load({
             setBusy(false)
             setStatus(j && j.ok ? '已恢复' : `恢复失败：${(j && j.error) || '未知错误'}`)
             loadTrash()
+        loadStats()
           })
           .catch((e) => { setBusy(false); setStatus(`恢复失败：${String(e && e.message || e)}`) })
       }
@@ -227,6 +236,17 @@ window.__ModuleLoader__.load({
                 borderRadius: 8, background: 'color-mix(in srgb, currentColor 6%, transparent)' },
             }, logs.join('\n')) : null,
           )),
+        stats ? h('div', { style: C.card },
+          h('div', { style: { display: 'grid', gap: 8 } },
+            h('div', { style: C.section }, '当前概况'),
+            h('div', { style: C.hint },
+              `会话 ${stats.sessions} 个 · 已归档 ${stats.archived} 个 · 占用 ${(stats.totalBytes / 1048576).toFixed(1)} MB`),
+            h('div', { style: C.hint },
+              `最早 ${stats.oldest ? new Date(stats.oldest).toLocaleString() : '—'} · 最近 ${stats.newest ? new Date(stats.newest).toLocaleString() : '—'}`),
+            h('div', { style: C.hint },
+              `磁盘剩余 ${stats.freeBytes === null ? '未知' : (stats.freeBytes / 1024 ** 3).toFixed(1) + ' GB'} · 隔离区 ${stats.trashItems} 个 / ${(stats.trashBytes / 1048576).toFixed(1)} MB`),
+            h('button', { style: C.btnGhost, onClick: () => { loadStats(); loadTrash() } }, '刷新概况'),
+          )) : null,
         h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 10 } },
             h('div', { style: C.section }, '隔离区'),

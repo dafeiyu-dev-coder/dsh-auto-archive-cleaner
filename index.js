@@ -700,6 +700,44 @@ export function apply(ctx, rawConfig) {
             sendJson(res, 200, { ok: true })
             return
           }
+          if (req.method === 'GET' && action === 'stats') {
+            const dirs = scanSessions(paths)
+            let totalBytes = 0
+            let oldest = 0
+            let newest = 0
+            let sessions = 0
+            for (const [, dir] of dirs) {
+              const mtime = sessionLogMtime(dir)
+              if (!mtime) continue
+              sessions += 1
+              totalBytes += dirSize(dir)
+              if (!oldest || mtime < oldest) oldest = mtime
+              if (mtime > newest) newest = mtime
+            }
+            let archived = 0
+            try {
+              const { json } = readRegistry(paths)
+              archived = Array.isArray(json?.global?.archivedSessionIds) ? json.global.archivedSessionIds.length : 0
+            } catch {}
+            let freeBytes = null
+            try {
+              const st = statfsSync(paths.sessions)
+              freeBytes = Number(st.bavail) * Number(st.bsize)
+            } catch {}
+            let trashItems = 0
+            let trashBytes = 0
+            try {
+              for (const entry of readdirSync(paths.trash, { withFileTypes: true })) {
+                if (!parseTrashName(entry.name)) continue
+                trashItems += 1
+                trashBytes += dirSize(join(paths.trash, entry.name))
+              }
+            } catch {}
+            sendJson(res, 200, {
+              ok: true, sessions, archived, totalBytes, oldest, newest, freeBytes, trashItems, trashBytes,
+            })
+            return
+          }
           if (req.method === 'GET' && action === 'trash') {
             const items = []
             try {
