@@ -347,9 +347,13 @@ export function apply(ctx, rawConfig) {
   const logger = ctx?.logger ?? console
   const paths = resolvePaths(config)
 
+  const idleEnabled = idleDays > 0 && idleIncludeActive
+  if (idleDays > 0 && !idleIncludeActive) {
+    logger?.warn?.('auto-archive-cleaner: idleDays 已设置但 idleIncludeActive 未开启，闲置删除不生效')
+  }
   logger?.info?.(
     `auto-archive-cleaner: 数据目录 ${paths.home}，归档宽限 ${graceHours}h，`
-    + `闲置删除 ${idleDays > 0 ? (idleIncludeActive ? `${idleDays} 天（含未归档）` : `${idleDays} 天（仅归档会话）`) : '关闭'}`,
+    + `闲置删除 ${idleEnabled ? `${idleDays} 天（含未归档）` : '关闭'}`,
   )
 
   let disposed = false

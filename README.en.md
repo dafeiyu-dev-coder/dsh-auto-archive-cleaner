@@ -47,7 +47,7 @@ Override by id in the profile's `cordis.patch.yml`:
 Two delete rules can run together:
 
 1. **Archive grace** — delete `graceHours` after the session enters the archived set, so an accidental archive stays recoverable.
-2. **Idle delete** — delete sessions whose log has not been written for `idleDays` days, archived or not. The conversation you are in keeps writing, so it never matches. Off by default; set a day count to enable.
+2. **Idle delete** — needs both `idleDays` and `idleIncludeActive: true`; `idleDays` alone does nothing (the startup log warns). It deletes non-archived sessions whose log has not been written for that many days. The conversation you are in keeps writing, so it never matches. Archived sessions are rule 1's job.
 
 Try `dryRun: true` for a day and read the "would delete" list before switching it off.
 
