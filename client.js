@@ -148,6 +148,7 @@ window.__ModuleLoader__.load({
       const [logs, setLogs] = React.useState([])
       const [trash, setTrash] = React.useState([])
       const [stats, setStats] = React.useState(null)
+      const [doctor, setDoctor] = React.useState(null)
       const [history, setHistory] = React.useState([])
       const [cands, setCands] = React.useState([])
       const [picked, setPicked] = React.useState({})
@@ -208,6 +209,34 @@ window.__ModuleLoader__.load({
             loadCands(); loadStats(); loadTrash(); loadHistory()
           })
           .catch((e) => { setBusy(false); setStatus(`删除失败：${String(e && e.message || e)}`) })
+      }
+
+      const loadDoctor = () => {
+        fetch(`${API}/doctor`, { credentials: 'same-origin' })
+          .then((r) => r.json())
+          .then((j) => { if (j && j.ok) setDoctor(j.report) })
+          .catch(() => {})
+      }
+
+      const fixDoctor = () => {
+        setBusy(true)
+        fetch(`${API}/fix`, {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        })
+          .then((r) => r.json())
+          .then((j) => {
+            setBusy(false)
+            if (j && j.ok) {
+              const x = j.result
+              setStatus(`修复完成：缓存 ${x.cacheRemoved}、幽灵 ${x.ghostsRemoved}、空目录 ${x.dirsRemoved}${x.lockRemoved ? '、僵尸锁已清' : ''}`)
+              loadDoctor(); loadStats(); loadCands(); loadTrash()
+            } else {
+              setStatus(`修复失败：${(j && j.error) || '未知错误'}`)
+            }
+          })
+          .catch((e) => { setBusy(false); setStatus(`修复失败：${String(e && e.message || e)}`) })
       }
 
       const restore = (name) => {
@@ -404,6 +433,16 @@ window.__ModuleLoader__.load({
               h('button', { style: C.btnDanger, disabled: busy, onClick: deletePicked }, '删除所选'),
               h('button', { style: C.btnGhost, disabled: busy, onClick: loadCands }, '刷新候选')),
           )) : null,
+        h('div', { style: C.card },
+          h('div', { style: { display: 'grid', gap: 8 } },
+            h('div', { style: C.section }, '体检'),
+            doctor
+              ? h('div', { style: C.hint },
+                  `孤儿投影缓存 ${doctor.orphanCache.length} 个 · 幽灵归档 ${doctor.ghostIds.length} 个 · 空工作区 ${doctor.emptyWorkspaces.length} 个 · 旧隔离区 ${doctor.legacyTrash} 个 · 僵尸锁 ${doctor.staleLock ? '有' : '无'}`)
+              : h('div', { style: C.hint }, '扫描数据目录里的孤儿缓存、幽灵归档、空工作区、旧隔离区条目和僵尸锁，可一键修复。'),
+            h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
+              h('button', { style: C.btnGhost, disabled: busy, onClick: loadDoctor }, '扫描'),
+              h('button', { style: C.btnSecondary, disabled: busy, onClick: fixDoctor }, '一键修复')))),
         stats ? h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 8 } },
             h('div', { style: C.section }, '当前概况'),

@@ -257,6 +257,95 @@ function cachedSnapshot(paths, ttlMs = 20_000) {
   return items
 }
 
+/** 体检：找出孤儿投影缓存、注册表幽灵条目、空工作区目录、旧隔离区条目、僵尸锁。 */
+function doctorScan(paths) {
+  const dirs = scanSessions(paths)
+  const sessionIds = new Set(dirs.keys())
+  const orphanCache = []
+  try {
+    for (const name of readdirSync(paths.projcache)) {
+      if (!name.endsWith('.json')) continue
+      const id = normalize(name.slice(0, -5))
+      if (sessionIds.has(id)) continue
+      const full = join(paths.projcache, name)
+      let size = 0
+      try { size = statSync(full).size } catch {}
+      orphanCache.push({ id, size })
+    }
+  } catch {}
+  let ghostIds = []
+  try {
+    const { json } = readRegistry(paths)
+    const archived = Array.isArray(json?.global?.archivedSessionIds) ? json.global.archivedSessionIds : []
+    ghostIds = archived.map(normalize).filter((id) => !sessionIds.has(id))
+  } catch {}
+  const emptyWorkspaces = []
+  try {
+    for (const entry of readdirSync(paths.sessions, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const full = join(paths.sessions, entry.name)
+      try { if (readdirSync(full).length === 0) emptyWorkspaces.push(entry.name) } catch {}
+    }
+  } catch {}
+  let legacyTrash = 0
+  try {
+    for (const entry of readdirSync(paths.trash, { withFileTypes: true })) {
+      if (!parseTrashName(entry.name)) legacyTrash += 1
+    }
+  } catch {}
+  const lockFile = join(dirname(paths.stateFile), 'run.lock')
+  let staleLock = false
+  try {
+    const info = JSON.parse(readFileSync(lockFile, 'utf8'))
+    const age = Date.now() - Number(info.at)
+    let alive = false
+    if (Number.isInteger(info.pid) && info.pid > 0) {
+      try { process.kill(info.pid, 0); alive = true } catch {}
+    }
+    staleLock = !alive || !Number.isFinite(age) || age > 10 * 60_000
+  } catch {}
+  return {
+    orphanCache,
+    ghostIds: [...new Set(ghostIds)],
+    emptyWorkspaces,
+    legacyTrash,
+    staleLock,
+  }
+}
+
+/** 修复体检发现的问题（只做可逆/安全的部分）。 */
+function doctorFix(paths, logger) {
+  const report = doctorScan(paths)
+  let cacheRemoved = 0
+  for (const item of report.orphanCache) {
+    try { rmSync(join(paths.projcache, item.id + '.json'), { force: true }); cacheRemoved += 1 } catch {}
+  }
+  let ghostsRemoved = 0
+  if (report.ghostIds.length > 0) {
+    try {
+      const result = removeFromRegistry(paths, report.ghostIds)
+      if (result.changed) ghostsRemoved = report.ghostIds.length
+    } catch (error) {
+      logger?.warn?.(`auto-archive-cleaner: 清理幽灵条目失败：${error?.message ?? error}`)
+    }
+  }
+  let dirsRemoved = 0
+  for (const name of report.emptyWorkspaces) {
+    try { rmSync(join(paths.sessions, name), { recursive: true, force: true }); dirsRemoved += 1 } catch {}
+  }
+  if (report.staleLock) {
+    try { rmSync(join(dirname(paths.stateFile), 'run.lock'), { force: true }) } catch {}
+  }
+  snapshotCache.at = 0
+  return {
+    cacheRemoved,
+    ghostsRemoved,
+    dirsRemoved,
+    lockRemoved: report.staleLock,
+    legacyTrash: report.legacyTrash,
+  }
+}
+
 /** 手动删除指定会话（跳过规则，但保留隔离区与注册表清理）。 */
 /** 把会话加进归档集合（不删文件）。 */
 function addToRegistry(paths, ids) {
@@ -1010,6 +1099,21 @@ export function apply(ctx, rawConfig) {
               registry: result.registry,
               logs: [`手动删除 ${result.deleted} 个，${formatSize(result.bytes)}`],
             })
+            return
+          }
+          if (req.method === 'GET' && action === 'doctor') {
+            sendJson(res, 200, { ok: true, report: doctorScan(paths) })
+            return
+          }
+          if (req.method === 'POST' && action === 'fix') {
+            const release = acquireLock(paths, logger)
+            if (!release) {
+              sendJson(res, 409, { ok: false, error: '另一个实例正在清理，稍后再试' })
+              return
+            }
+            let result
+            try { result = doctorFix(paths, logger) } finally { release() }
+            sendJson(res, 200, { ok: true, result })
             return
           }
           if (req.method === 'GET' && action === 'stats') {
