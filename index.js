@@ -213,6 +213,22 @@ function inRunWindow(start, end, hour) {
   return hour >= start || hour < end
 }
 
+let snapshotCache = { key: '', at: 0, items: [] }
+
+/** 面板用的会话快照（含大小），20 秒内复用，避免每次打开设置全盘 stat。 */
+function cachedSnapshot(paths, ttlMs = 20_000) {
+  if (snapshotCache.key === paths.sessions && Date.now() - snapshotCache.at < ttlMs) return snapshotCache.items
+  const items = []
+  for (const [id, dir] of scanSessions(paths)) {
+    const mtime = sessionLogMtime(dir)
+    if (!mtime) continue
+    items.push({ id, dir, mtime, size: dirSize(dir) })
+  }
+  items.sort((a, b) => b.mtime - a.mtime)
+  snapshotCache = { key: paths.sessions, at: Date.now(), items }
+  return items
+}
+
 /** 手动删除指定会话（跳过规则，但保留隔离区与注册表清理）。 */
 function manualDelete(paths, ids, options, logger) {
   const dirs = scanSessions(paths)
@@ -225,6 +241,11 @@ function manualDelete(paths, ids, options, logger) {
     const dir = dirs.get(id)
     if (!dir) { deletedIds.push(id); continue }
     if (!findSessionLog(dir)) continue
+    const mtime = sessionLogMtime(dir) || 0
+    if (mtime && Date.now() - mtime < 60_000) {
+      logger?.warn?.(`auto-archive-cleaner: 跳过正在写入的会话 ${id}`)
+      continue
+    }
     try {
       const size = dirSize(dir)
       if (options.trashDays > 0) moveToTrash(dir, paths.trash, id, logger)
@@ -243,6 +264,7 @@ function manualDelete(paths, ids, options, logger) {
     try { rmSync(join(paths.projcache, `${normalize(id)}.json`), { force: true }) } catch {}
   }
   pruneEmptyWorkspaceDirs(paths, logger, emptied)
+  snapshotCache.at = 0
   if (deleted > 0) {
     try {
       const st = readState(paths)
@@ -661,6 +683,7 @@ function cleanup(logger, options, paths) {
   }
 
   pruneEmptyWorkspaceDirs(paths, logger, emptiedParents)
+  snapshotCache.at = 0
 
   // 已删掉的 id 从状态表里移除；仍在归档集合里的保留它第一次出现的时间
   const deletedKeys = new Set(deletedIds.map(normalize))
@@ -761,7 +784,12 @@ export function apply(ctx, rawConfig) {
   }
   const readBody = async (req) => {
     const chunks = []
-    for await (const chunk of req) chunks.push(chunk)
+    let total = 0
+    for await (const chunk of req) {
+      total += chunk.length
+      if (total > 1_048_576) throw new Error('请求体过大')
+      chunks.push(chunk)
+    }
     const raw = Buffer.concat(chunks).toString('utf8')
     return raw ? JSON.parse(raw) : {}
   }
@@ -822,25 +850,20 @@ export function apply(ctx, rawConfig) {
             return
           }
           if (req.method === 'GET' && action === 'candidates') {
-            const dirs = scanSessions(paths)
             let archivedSet = new Set()
             try {
               const { json } = readRegistry(paths)
               const list = Array.isArray(json?.global?.archivedSessionIds) ? json.global.archivedSessionIds : []
               archivedSet = new Set(list.map(normalize))
             } catch {}
-            const items = []
-            for (const [id, dir] of dirs) {
-              const mtime = sessionLogMtime(dir)
-              if (!mtime) continue
-              items.push({
-                id,
-                workspace: dirname(dir).split(/[\\/]/).pop(),
-                ageDays: Math.max(0, Math.floor((Date.now() - mtime) / 86_400_000)),
-                size: dirSize(dir),
-                archived: archivedSet.has(id),
-              })
-            }
+            const nowTs = Date.now()
+            const items = cachedSnapshot(paths).map((item) => ({
+              id: item.id,
+              workspace: dirname(item.dir).split(/[\\/]/).pop(),
+              ageDays: Math.max(0, Math.floor((nowTs - item.mtime) / 86_400_000)),
+              size: item.size,
+              archived: archivedSet.has(item.id),
+            }))
             items.sort((a, b) => b.ageDays - a.ageDays)
             sendJson(res, 200, { ok: true, items: items.slice(0, 100) })
             return
@@ -869,18 +892,15 @@ export function apply(ctx, rawConfig) {
             return
           }
           if (req.method === 'GET' && action === 'stats') {
-            const dirs = scanSessions(paths)
+            const snap = cachedSnapshot(paths)
             let totalBytes = 0
             let oldest = 0
             let newest = 0
-            let sessions = 0
-            for (const [, dir] of dirs) {
-              const mtime = sessionLogMtime(dir)
-              if (!mtime) continue
-              sessions += 1
-              totalBytes += dirSize(dir)
-              if (!oldest || mtime < oldest) oldest = mtime
-              if (mtime > newest) newest = mtime
+            const sessions = snap.length
+            for (const item of snap) {
+              totalBytes += item.size
+              if (!oldest || item.mtime < oldest) oldest = item.mtime
+              if (item.mtime > newest) newest = item.mtime
             }
             let archived = 0
             try {
