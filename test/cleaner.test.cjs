@@ -609,23 +609,25 @@ test('体检能发现并修复孤儿缓存、幽灵归档和空工作区', async
     const cacheDir = path.join(home, 'storages', 'session_projcache', 'sessions')
     fs.mkdirSync(cacheDir, { recursive: true })
     fs.writeFileSync(path.join(cacheDir, 'ghostcache.json'), '{}')
+    fs.writeFileSync(path.join(cacheDir, 'session-ghostcache.json'), '{}')
     // 注册表里指向不存在会话
     writeRegistry(home, ['session-gone'])
 
     const host = await startHost(home, {})
     const scan = await host.call('GET', '/auto-archive-cleaner/api/doctor')
     assert.equal(scan.status, 200)
-    assert.equal(scan.payload.report.orphanCache.length, 1)
+    assert.equal(scan.payload.report.orphanCache.length, 2)
     assert.deepEqual(scan.payload.report.ghostIds, ['gone'])
     assert.equal(scan.payload.report.emptyWorkspaces.length, 1)
 
     const fix = await host.call('POST', '/auto-archive-cleaner/api/fix', {})
     assert.equal(fix.status, 200)
-    assert.equal(fix.payload.result.cacheRemoved, 1)
+    assert.equal(fix.payload.result.cacheRemoved, 2)
     assert.equal(fix.payload.result.ghostsRemoved, 1)
     assert.equal(fix.payload.result.dirsRemoved, 1)
 
     assert.equal(fs.existsSync(path.join(cacheDir, 'ghostcache.json')), false)
+    assert.equal(fs.existsSync(path.join(cacheDir, 'session-ghostcache.json')), false)
     const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
     assert.deepEqual(reg.global.archivedSessionIds, [])
     assert.equal(fs.existsSync(path.join(home, 'sessions', '--empty--')), false)

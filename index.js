@@ -270,7 +270,7 @@ function doctorScan(paths) {
       const full = join(paths.projcache, name)
       let size = 0
       try { size = statSync(full).size } catch {}
-      orphanCache.push({ id, size })
+      orphanCache.push({ id, file: name, size })
     }
   } catch {}
   let ghostIds = []
@@ -318,7 +318,10 @@ function doctorFix(paths, logger) {
   const report = doctorScan(paths)
   let cacheRemoved = 0
   for (const item of report.orphanCache) {
-    try { rmSync(join(paths.projcache, item.id + '.json'), { force: true }); cacheRemoved += 1 } catch {}
+    try {
+      rmSync(join(paths.projcache, item.file), { force: true })
+      if (!existsSync(join(paths.projcache, item.file))) cacheRemoved += 1
+    } catch {}
   }
   let ghostsRemoved = 0
   if (report.ghostIds.length > 0) {
