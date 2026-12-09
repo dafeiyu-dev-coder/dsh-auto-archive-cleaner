@@ -37,6 +37,7 @@ Override by id in the profile's `cordis.patch.yml`:
     graceHours: 24
     idleDays: 0
     idleIncludeActive: false
+    maxDeletesPerRun: 50
     dryRun: false
     # Multi-machine: point at this host's DSH data dir explicitly, or let it autodetect
     # home: D:/somewhere/.dsh

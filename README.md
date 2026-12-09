@@ -37,6 +37,7 @@ DSH 的「归档」只是把会话收进归档集合，磁盘上的会话记录�
     graceHours: 24           # 归档后保留多少小时才删
     idleDays: 0              # 多久没动过就删（>0 才启用，默认关闭）
     idleIncludeActive: false # 是否连未归档会话也按闲置删（默认只删归档的）
+    maxDeletesPerRun: 50     # 单轮最多删几个，剩下的下一轮继续
     dryRun: false            # true = 只记日志不删除
     # 多台电脑：DSH 数据目录不一样时显式指定，缺省自动探测
     # home: D:/somewhere/.dsh
