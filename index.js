@@ -1,4 +1,4 @@
-/**
+﻿/**
  * dsh-auto-archive-cleaner
  *
  * 定时清理 DSH 会话：按「归档宽限期」和(可选的)「闲置天数」两条规则，
@@ -9,7 +9,7 @@
  *
  * 安全设计：
  * - 归档规则只处理「归档集合」里的会话，绝不碰未归档的；宽限期默认 24 小时。
- * - 闲置规则默认只作用于归档会话；要连未归档的一起删，需显式 idleIncludeActive: true。
+ * - 闲置规则只处理未归档会话（归档的走宽限期）；需要显式 idleIncludeActive: true 才生效。
  * - 单轮最多删 maxDeletesPerRun 个（默认 50），避免一次几千个把磁盘打满。
  * - dryRun 只写日志，不删文件、也不写宽限期状态。
  * - 注册表写入前做 mtime 守卫：宿主在读取后改过就跳过这一轮。
@@ -407,7 +407,7 @@ export function apply(ctx, rawConfig) {
   }
   logger?.info?.(
     `auto-archive-cleaner: 数据目录 ${paths.home}，归档宽限 ${graceHours}h，`
-    + `闲置删除 ${idleEnabled ? `${idleDays} 天（含未归档）` : '关闭'}`,
+    + `闲置删除 ${idleEnabled ? `${idleDays} 天（仅未归档）` : '关闭'}`,
   )
 
   let disposed = false

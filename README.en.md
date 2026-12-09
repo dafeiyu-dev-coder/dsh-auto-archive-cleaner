@@ -1,4 +1,4 @@
-# dsh-auto-archive-cleaner
+﻿# dsh-auto-archive-cleaner
 
 > Automatically and permanently delete archived DSH sessions after a grace period: session directory, archive registry and projection cache, all in one pass.
 
@@ -47,7 +47,7 @@ Override by id in the profile's `cordis.patch.yml`:
 Two delete rules can run together:
 
 1. **Archive grace** — delete `graceHours` after the session enters the archived set, so an accidental archive stays recoverable.
-2. **Idle delete** — needs both `idleDays` and `idleIncludeActive: true`; `idleDays` alone does nothing (the startup log warns). It deletes non-archived sessions whose log has not been written for that many days. The conversation you are in keeps writing, so it never matches. Archived sessions are rule 1's job.
+2. **Idle delete** — needs both `idleDays` and `idleIncludeActive: true`; `idleDays` alone does nothing (the startup log warns). It only handles non-archived sessions whose log has not been written for that many days. The conversation you are in keeps writing, so it never matches. Archived sessions are rule 1's job.
 
 Try `dryRun: true` for a day and read the "would delete" list before switching it off.
 
