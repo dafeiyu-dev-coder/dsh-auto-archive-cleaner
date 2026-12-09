@@ -51,10 +51,13 @@ window.__ModuleLoader__.load({
         border-radius:50%; background:var(--dsh-fg, #888); transition: transform .18s ease, background .18s ease; }
       .aac-panel input[type="checkbox"]:checked{ background:var(--dsh-accent, #4c8dff); border-color:transparent; }
       .aac-panel input[type="checkbox"]:checked::after{ transform: translateX(16px); background:#fff; }
-      .aac-panel input, .aac-panel textarea{ transition: border-color .15s ease, box-shadow .15s ease; }
+      .aac-panel input, .aac-panel textarea{ transition: border-color .15s ease, box-shadow .15s ease, background .15s ease; }
+      .aac-panel input[type="number"]:hover, .aac-panel textarea:hover{ border-color: color-mix(in srgb, var(--dsh-accent, #4c8dff) 45%, var(--dsh-border, rgba(127,127,127,.35))); }
       .aac-panel input:focus, .aac-panel textarea:focus{ outline:none;
         border-color:var(--dsh-accent, #4c8dff); box-shadow:0 0 0 3px color-mix(in srgb, var(--dsh-accent, #4c8dff) 22%, transparent); }
-      .aac-panel button{ transition: transform .08s ease, opacity .15s ease, background .15s ease; }
+      .aac-panel button{ transition: transform .12s ease, opacity .15s ease, background .18s ease, box-shadow .18s ease, filter .18s ease; }
+      .aac-panel button:hover{ filter: brightness(1.12); transform: translateY(-1px); box-shadow: 0 2px 10px rgba(0,0,0,.12); }
+      .aac-panel button:focus-visible{ outline:none; box-shadow:0 0 0 3px color-mix(in srgb, var(--dsh-accent, #4c8dff) 30%, transparent); }
       .aac-panel button:active{ transform: scale(.96); }
       .aac-panel button:disabled{ opacity:.55; cursor:default; }
       .aac-panel .aac-status{ animation: aac-fade .25s ease; }
