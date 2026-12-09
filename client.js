@@ -347,10 +347,10 @@ window.__ModuleLoader__.load({
             h('div', { style: C.hint }, '必须打开「启用闲置删除」，「闲置天数」才会生效；归档会话不走这条，仍由宽限期负责。手动「立即清理」不受白名单限制。'),
             ...NUMBERS.map(([k, label]) => num(k, label)),
             h('div', { style: { display: 'grid', gap: 6 } },
-              h('span', { style: C.label }, '白名单 · 会话 ID（正则，一行一个，命中的永不自动删除）'),
+              h('span', { style: C.label }, '白名单 · 会话 ID（正则，一行一个，命中就不会被自动删除）'),
               h('textarea', { style: C.area, value: form.protectIds, onChange: (e) => set('protectIds', e.target.value) })),
             h('div', { style: { display: 'grid', gap: 6 } },
-              h('span', { style: C.label }, '白名单 · 工作区路径或标题（一行一个，命中整个工作区都保护）'),
+              h('span', { style: C.label }, '白名单 · 工作区路径或标题（一行一个；路径按字面量、不区分大小写，标题可用正则）'),
               h('textarea', { style: C.area, value: form.protectWorkspaces, onChange: (e) => set('protectWorkspaces', e.target.value) })),
             h('div', { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } },
               h('button', {
