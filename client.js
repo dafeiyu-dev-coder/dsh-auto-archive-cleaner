@@ -73,9 +73,9 @@ window.__ModuleLoader__.load({
     ]
 
     const SWITCHES = [
-      ['enabled', '总开关（关闭后不再定时清理，手动按钮仍可用）'],
-      ['dryRun', 'dryRun（定时清理只看不删）'],
-      ['idleIncludeActive', '启用闲置删除（只作用于未归档会话）'],
+      ['enabled', '总开关（关闭后不再定时清理，手动按钮仍可用）', 'primary'],
+      ['dryRun', 'dryRun（定时清理只看不删）', 'warn'],
+      ['idleIncludeActive', '启用闲置删除（只作用于未归档会话）', 'danger'],
     ]
 
     function lineToArray(text) {
@@ -89,6 +89,9 @@ window.__ModuleLoader__.load({
       .aac-panel input[type="checkbox"]::after{ content:''; position:absolute; top:2px; left:2px; width:14px; height:14px;
         border-radius:50%; background:var(--dsh-fg, #888); transition: transform .18s ease, background .18s ease; }
       .aac-panel input[type="checkbox"]:checked{ background:var(--dsh-accent, #4c8dff); border-color:transparent; }
+      .aac-panel input.aac-switch--warn:checked{ background:#d89a2a; }
+      .aac-panel input.aac-switch--danger:checked{ background:#d9534f; }
+      .aac-panel input.aac-switch--primary:checked{ background:var(--dsh-accent, #4c8dff); }
       .aac-panel input[type="checkbox"]:checked::after{ transform: translateX(16px); background:#fff; }
       .aac-panel .aac-row{ transition: background .18s ease, transform .18s ease, box-shadow .18s ease; border-radius:8px; padding:4px 8px; margin:0 -8px; }
       .aac-panel .aac-row:hover{ background: color-mix(in srgb, var(--dsh-accent, #4c8dff) 9%, transparent); transform: translateX(3px); box-shadow: inset 2px 0 0 var(--dsh-accent, #4c8dff); }
@@ -298,9 +301,14 @@ window.__ModuleLoader__.load({
           }, '+'),
         ))
 
-      const toggle = (key, label) => h('div', { className: 'aac-row', style: C.row, key },
+      const toggle = (key, label, tone) => h('div', { className: 'aac-row', style: C.row, key },
         h('span', { style: C.label }, label),
-        h('input', { type: 'checkbox', checked: form[key] === true, onChange: (e) => set(key, e.target.checked) }))
+        h('input', {
+          type: 'checkbox',
+          className: 'aac-switch' + (tone ? ' aac-switch--' + tone : ''),
+          checked: form[key] === true,
+          onChange: (e) => set(key, e.target.checked),
+        }))
 
       return h('div', { className: 'aac-panel', style: { display: 'grid', gap: 16 } },
         h('style', null, STYLE),
@@ -308,7 +316,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'grid', gap: 12 } },
             h('div', { style: C.section }, '自动归档清理'),
             h('div', { style: C.hint }, `数据目录：${state.home || '(未知)'}`),
-            ...SWITCHES.map(([k, label]) => toggle(k, label)),
+            ...SWITCHES.map(([k, label, tone]) => toggle(k, label, tone)),
             h('div', { style: C.hint }, '必须打开「启用闲置删除」，「闲置天数」才会生效；归档会话不走这条，仍由宽限期负责。手动「立即清理」不受白名单限制。'),
             ...NUMBERS.map(([k, label]) => num(k, label)),
             h('div', { style: { display: 'grid', gap: 6 } },
