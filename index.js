@@ -657,12 +657,13 @@ export function apply(ctx, rawConfig) {
             }
             try {
               cleanup(capture, {
-                graceHours, dryRun: action === 'preview' ? true : dryRun,
+                graceHours, dryRun: action === 'preview',
                 idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, minFreeGB,
               }, paths)
             } finally {
               release()
             }
+            if (lines.length === 0) lines.push('本轮没有需要清理的会话')
             sendJson(res, 200, { ok: true, logs: lines })
             return
           }
