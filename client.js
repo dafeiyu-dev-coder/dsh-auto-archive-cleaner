@@ -20,7 +20,8 @@ window.__ModuleLoader__.load({
     }
 
     const C = {
-      card: { border: '1px solid var(--dsh-border, rgba(127,127,127,.25))', borderRadius: 10, padding: 16, display: 'grid', gap: 14 },
+      card: { border: '1px solid var(--dsh-border, rgba(127,127,127,.25))', borderRadius: 10, padding: 16, display: 'grid', gap: 14,
+        background: 'color-mix(in srgb, Canvas 94%, transparent)', backdropFilter: 'blur(8px)' },
       row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
       label: { fontWeight: 500 },
       hint: { fontSize: 12, opacity: 0.65, lineHeight: 1.5 },
