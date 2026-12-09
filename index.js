@@ -56,13 +56,14 @@ function resolvePaths(config) {
 const normalize = (id) => String(id).replace(/^session-/, '')
 
 function readRegistry(paths) {
-  const text = readFileSync(paths.registry, 'utf8')
+  const text = readFileSync(paths.registry, 'utf8').replace(/^\uFEFF/, '')
   return { json: JSON.parse(text), mtimeMs: statSync(paths.registry).mtimeMs }
 }
 
 function readState(paths) {
   try {
-    const parsed = JSON.parse(readFileSync(paths.stateFile, 'utf8'))
+    const text = readFileSync(paths.stateFile, 'utf8').replace(/^\uFEFF/, '')
+    const parsed = JSON.parse(text)
     if (parsed && typeof parsed === 'object' && parsed.seen && typeof parsed.seen === 'object') {
       const retry = parsed.retry && typeof parsed.retry === 'object' ? parsed.retry : {}
       const pendingCleanup = Array.isArray(parsed.pendingCleanup) ? parsed.pendingCleanup : []
