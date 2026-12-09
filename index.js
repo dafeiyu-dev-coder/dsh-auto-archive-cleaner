@@ -300,8 +300,13 @@ function cleanup(logger, options, paths) {
       continue
     }
     if (!dir) { deletedIds.push(target.id); continue }
-    // 目录在但里面没有会话日志：不是会话目录，不动它
-    if (!findSessionLog(dir)) { continue }
+    // 目录在但里面没有会话日志：不是会话目录，不动它，但也不能每轮静默重试
+    if (!findSessionLog(dir)) {
+      retryAfter += 1
+      retryMap[target.id] = now + 30 * 60_000
+      logger?.warn?.(`auto-archive-cleaner: ${target.id} 目录存在但没有会话日志，跳过并退避 30 分钟（${dir}）`)
+      continue
+    }
     try {
       const size = dirSize(dir)
       rmSync(dir, { recursive: true, force: true })
