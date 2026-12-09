@@ -1,4 +1,4 @@
-/**
+﻿/**
  * dsh-auto-archive-cleaner
  *
  * 定时清理 DSH 会话：按「归档宽限期」和(可选的)「闲置天数」两条规则，
@@ -70,13 +70,21 @@ function readState(paths) {
   return { version: 1, seen: {} }
 }
 
-function writeState(paths, state) {
+let stateWriteWarned = false
+function writeState(paths, state, logger) {
   try {
     mkdirSync(dirname(paths.stateFile), { recursive: true })
     const tmp = `${paths.stateFile}.tmp-${process.pid}`
     writeFileSync(tmp, JSON.stringify(state))
     renameSync(tmp, paths.stateFile)
-  } catch {}
+    stateWriteWarned = false
+  } catch (error) {
+    // 写不进去意味着宽限期永远不会推进，必须让人看见（每个进程只提醒一次，避免刷屏）
+    if (!stateWriteWarned) {
+      stateWriteWarned = true
+      logger?.warn?.(`auto-archive-cleaner: 写状态文件失败，宽限期不会推进：${error?.message ?? error}`)
+    }
+  }
 }
 
 /** 找到一个会话目录里的日志文件，兼容以后的命名变化。 */
@@ -229,7 +237,7 @@ function cleanup(logger, options, paths) {
     seen[key] = first
     if (now - first >= graceMs) eligible.push(id)
   }
-  if (!dryRun) writeState(paths, { version: 1, seen })
+  if (!dryRun) writeState(paths, { version: 1, seen }, logger)
 
   const dirs = scanSessions(paths)
 
@@ -318,7 +326,7 @@ function cleanup(logger, options, paths) {
   for (const [key, ts] of Object.entries(readState(paths).seen)) {
     if (!deletedKeys.has(key)) nextSeen[key] ??= ts
   }
-  writeState(paths, { version: 1, seen: nextSeen })
+  writeState(paths, { version: 1, seen: nextSeen }, logger)
 
   const idleDeleted = targets.filter((t) => !eligibleKeys.has(t.id) && deletedKeys.has(t.id)).length
   logger?.info?.(
