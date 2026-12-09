@@ -346,6 +346,44 @@ function moveToTrash(dir, trashRoot, id, logger) {
   }
 }
 
+/** 工作区路径 → sessions 目录名（与宿主一致：非 ASCII 逐字符转 ~XXXX~，路径分隔符变 -）。 */
+function encodeWorkspaceDir(workspacePath) {
+  let out = ''
+  for (const ch of String(workspacePath)) {
+    const code = ch.codePointAt(0)
+    if (ch === ':' || ch === '\\' || ch === '/') {
+      if (!out.endsWith('-')) out += '-'
+    } else if (code > 0x7e) {
+      out += '~' + code.toString(16).toUpperCase().padStart(4, '0')
+    } else {
+      out += ch
+    }
+  }
+  return `--${out}--`
+}
+
+/** 恢复会话后，把它重新挂回对应工作区的 sessionIds，避免界面上看不到。 */
+function reattachSession(paths, workspaceDirName, id) {
+  try {
+    const { json, mtimeMs } = readRegistry(paths)
+    const rows = json?.tables?.workspaces
+    if (!rows) return false
+    for (const row of Object.values(rows)) {
+      if (!row || typeof row.path !== 'string') continue
+      if (encodeWorkspaceDir(row.path) !== workspaceDirName) continue
+      if (!Array.isArray(row.sessionIds)) row.sessionIds = []
+      const sid = `session-${id}`
+      if (!row.sessionIds.some((x) => normalize(x) === id)) row.sessionIds.push(sid)
+      if (statSync(paths.registry).mtimeMs !== mtimeMs) return false
+      const tmp = `${paths.registry}.tmp-${process.pid}`
+      writeFileSync(tmp, JSON.stringify(json))
+      renameSync(tmp, paths.registry)
+      return true
+    }
+  } catch {}
+  return false
+}
+
 /** 解析隔离区条目名：time__workspace__id */
 function parseTrashName(name) {
   const parts = String(name).split('__')
@@ -369,7 +407,8 @@ function restoreFromTrash(paths, name) {
   if (existsSync(dest)) return { ok: false, error: '原位置已有同名会话，未覆盖' }
   mkdirSync(dirname(dest), { recursive: true })
   try { renameSync(src, dest) } catch { cpSync(src, dest, { recursive: true }); rmSync(src, { recursive: true, force: true }) }
-  return { ok: true, dest }
+  const reattached = reattachSession(paths, meta.workspace, meta.id)
+  return { ok: true, dest, reattached }
 }
 
 /** 清掉隔离区里超过 keepDays 的旧条目。 */
@@ -382,8 +421,9 @@ function purgeTrash(paths, keepDays, logger) {
   for (const entry of entries) {
     const full = join(paths.trash, entry.name)
     try {
-      const st = statSync(full)
-      if (st.mtimeMs <= cutoff) { rmSync(full, { recursive: true, force: true }); removed += 1 }
+      const meta = parseTrashName(entry.name)
+      const movedAt = meta && Number.isFinite(meta.at) && meta.at > 0 ? meta.at : statSync(full).mtimeMs
+      if (movedAt <= cutoff) { rmSync(full, { recursive: true, force: true }); removed += 1 }
     } catch {}
   }
   if (removed > 0) logger?.info?.(`auto-archive-cleaner: 隔离区清理 ${removed} 个过期条目（保留 ${keepDays} 天）`)
@@ -929,4 +969,4 @@ export function apply(ctx, rawConfig) {
   }, 'auto-archive-cleaner: timer')
 }
 
-export const __test = { moveToTrash, restoreFromTrash, parseTrashName }
+export const __test = { moveToTrash, restoreFromTrash, parseTrashName, purgeTrash, encodeWorkspaceDir }
