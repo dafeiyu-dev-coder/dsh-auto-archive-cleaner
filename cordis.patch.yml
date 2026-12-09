@@ -16,6 +16,7 @@
         idleDays: 0
         idleIncludeActive: false
         keepRecent: 0
+        trashDays: 0           # >0 时先移进隔离区，保留这么多天再真删
         # 白名单：字符串按正则匹配（大小写不敏感），命中永不删除
         # protect:
         #   ids: ['^session-important']

@@ -38,6 +38,7 @@ DSH 的「归档」只是把会话收进归档集合，磁盘上的会话记录�
     idleDays: 0              # 多久没动过就删（>0 才启用，默认关闭）
     idleIncludeActive: false # 是否启用闲置删除（默认关闭，只处理未归档会话）
     keepRecent: 0            # 最近 N 个会话不按闲置删（兜底，0=不保护）
+    trashDays: 0             # >0 时先移进 auto-archive-cleaner/trash，保留这么多天再真删
     protect:                 # 白名单，命中的永不删除（字符串按正则匹配）
       ids: ['^session-important']
       workspaces: ['工作笔记']

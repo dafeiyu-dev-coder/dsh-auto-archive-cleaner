@@ -18,7 +18,7 @@
  * - 没有第三方依赖，只用 node: 内置模块。
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -50,6 +50,7 @@ function resolvePaths(config) {
     sessions,
     projcache: join(home, 'storages', 'session_projcache', 'sessions'),
     stateFile: join(home, 'auto-archive-cleaner', 'state.json'),
+    trash: join(home, 'auto-archive-cleaner', 'trash'),
   }
 }
 
@@ -273,8 +274,45 @@ function filterProtected(targets, protect, workspaceIndex) {
   })
 }
 
+/** 把会话目录挪进隔离区；跨盘时退化为复制再删。 */
+function moveToTrash(dir, trashRoot, id, logger) {
+  mkdirSync(trashRoot, { recursive: true })
+  const target = join(trashRoot, `${Date.now()}-${id}`)
+  try {
+    renameSync(dir, target)
+    return target
+  } catch (error) {
+    try {
+      cpSync(dir, target, { recursive: true })
+      rmSync(dir, { recursive: true, force: true })
+      return target
+    } catch (copyError) {
+      logger?.warn?.(`auto-archive-cleaner: 移入隔离区失败（${error?.message ?? error}）；${copyError?.message ?? copyError}`)
+      throw copyError
+    }
+  }
+}
+
+/** 清掉隔离区里超过 keepDays 的旧条目。 */
+function purgeTrash(paths, keepDays, logger) {
+  if (!(keepDays > 0)) return 0
+  let removed = 0
+  let entries = []
+  try { entries = readdirSync(paths.trash, { withFileTypes: true }) } catch { return 0 }
+  const cutoff = Date.now() - keepDays * 86_400_000
+  for (const entry of entries) {
+    const full = join(paths.trash, entry.name)
+    try {
+      const st = statSync(full)
+      if (st.mtimeMs <= cutoff) { rmSync(full, { recursive: true, force: true }); removed += 1 }
+    } catch {}
+  }
+  if (removed > 0) logger?.info?.(`auto-archive-cleaner: 隔离区清理 ${removed} 个过期条目（保留 ${keepDays} 天）`)
+  return removed
+}
+
 function cleanup(logger, options, paths) {
-  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect } = options
+  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays } = options
   if (!existsSync(paths.registry)) {
     logger?.info?.(`auto-archive-cleaner: 本机没有 ${paths.registry}，跳过`)
     return
@@ -311,6 +349,8 @@ function cleanup(logger, options, paths) {
     } catch {}
   }
   const now = Date.now()
+  // 隔离区过期清理与是否有删除无关，每轮都跑
+  if (!dryRun) purgeTrash(paths, trashDays, logger)
   const graceMs = graceHours * 3_600_000
   const seen = {}
   const eligible = []
@@ -418,7 +458,8 @@ function cleanup(logger, options, paths) {
     }
     try {
       const size = dirSize(dir)
-      rmSync(dir, { recursive: true, force: true })
+      if (trashDays > 0) moveToTrash(dir, paths.trash, target.id, logger)
+      else rmSync(dir, { recursive: true, force: true })
       deleted += 1
       bytes += size
       deletedIds.push(target.id)
@@ -504,6 +545,7 @@ export function apply(ctx, rawConfig) {
   const idleIncludeActive = config.idleIncludeActive === true
   const keepRecent = Number.isFinite(config.keepRecent) && config.keepRecent > 0 ? Math.floor(config.keepRecent) : 0
   const protect = config.protect && typeof config.protect === 'object' ? config.protect : null
+  const trashDays = Number.isFinite(config.trashDays) && config.trashDays > 0 ? Math.floor(config.trashDays) : 0
   const maxDeletesPerRun = Number.isFinite(config.maxDeletesPerRun) && config.maxDeletesPerRun >= 0
     ? Math.floor(config.maxDeletesPerRun)
     : 50
@@ -529,7 +571,7 @@ export function apply(ctx, rawConfig) {
     try {
       release = acquireLock(paths, logger)
       if (!release) return
-      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect }, paths)
+      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays }, paths)
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     } finally {
