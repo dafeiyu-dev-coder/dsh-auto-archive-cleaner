@@ -4,6 +4,8 @@
 
 DSH's "archive" only moves a session into the archived set; the session data stays on disk and keeps growing. This plugin checks the archived set on a timer and removes what has been archived long enough.
 
+Unlike plugins that only add manual delete buttons, cleanup here runs **on a schedule**: every run is logged, the panel lets you **preview** candidates, inspect **history** and **stats**, **restore** from the trash with one click, and **configure** every rule.
+
 ## Settings panel
 
 After installing, a "Auto archive cleaner" section appears in DSH Settings with checkboxes and number fields for the master switch, dryRun, grace period, idle days, whitelist, trash retention, per-run cap and keepRecent. Saving reloads the plugin; no YAML editing needed.
