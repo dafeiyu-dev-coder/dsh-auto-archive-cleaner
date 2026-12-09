@@ -66,11 +66,12 @@ function readState(paths) {
   try {
     const text = readFileSync(paths.stateFile, 'utf8').replace(/^\uFEFF/, '')
     const parsed = JSON.parse(text)
-    if (parsed && typeof parsed === 'object' && parsed.seen && typeof parsed.seen === 'object') {
+    if (parsed && typeof parsed === 'object') {
+      const seen = parsed.seen && typeof parsed.seen === 'object' ? parsed.seen : {}
       const retry = parsed.retry && typeof parsed.retry === 'object' ? parsed.retry : {}
       const pendingCleanup = Array.isArray(parsed.pendingCleanup) ? parsed.pendingCleanup : []
       const history = Array.isArray(parsed.history) ? parsed.history : []
-      return { version: 1, seen: parsed.seen, retry, pendingCleanup, history }
+      return { version: 1, seen, retry, pendingCleanup, history }
     }
   } catch {}
   return { version: 1, seen: {}, retry: {}, pendingCleanup: [], history: [] }
@@ -666,7 +667,12 @@ function cleanup(logger, options, paths) {
     if (keep.length > 0 && !dryRun) {
       try {
         const result = addToRegistry(paths, keep)
-        if (result.added > 0) logger?.info?.(`auto-archive-cleaner: 自动归档 ${result.added} 个超过 ${autoArchiveDays} 天没动的会话`)
+        if (result.added > 0) {
+          snapshotCache.at = 0
+          logger?.info?.(`auto-archive-cleaner: 自动归档 ${result.added} 个超过 ${autoArchiveDays} 天没动的会话`)
+        } else if (!result.changed) {
+          logger?.warn?.('auto-archive-cleaner: 归档注册表刚被宿主改过，自动归档下一轮再试')
+        }
       } catch (error) {
         logger?.warn?.(`auto-archive-cleaner: 自动归档失败：${error?.message ?? error}`)
       }
@@ -690,11 +696,11 @@ function cleanup(logger, options, paths) {
 
   // 白名单：按会话 id 或所属工作区（路径/标题）保护，命中就永远不删
   const protectedTargets = protect ? filterProtected(allTargets, protect, workspaceIndex) : allTargets
+  const targets = protectedTargets
   const skippedProtected = allTargets.length - protectedTargets.length
-  if (skippedProtected > 0) {
+  if (skippedProtected > 0 && (targets.length > 0 || dryRun)) {
     logger?.info?.(`auto-archive-cleaner: ${skippedProtected} 个会话命中白名单，跳过`)
   }
-  const targets = protectedTargets
 
   if (targets.length === 0) {
     if (ids.length > 0 && (newlySeen > 0 || dryRun)) {
@@ -811,7 +817,8 @@ function cleanup(logger, options, paths) {
   }
   writeState(paths, { version: 1, seen: nextSeen, retry: nextRetry, pendingCleanup: nextPending, history }, logger)
 
-  const idleDeleted = targets.filter((t) => !eligibleKeys.has(t.id) && deletedKeys.has(t.id)).length
+  const labelById = new Map(targets.map((x) => [x.id, x.label]))
+  const idleDeleted = deletedIds.filter((id) => String(labelById.get(id) || '').startsWith('闲置')).length
   logger?.info?.(
     `auto-archive-cleaner: 归档 ${ids.length} 个（宽限 ${graceHours}h）`
     + (idleEnabled ? ` + 闲置命中 ${idleIds.length} 个（${idleDays} 天）` : '，闲置关闭')

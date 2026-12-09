@@ -176,7 +176,17 @@ window.__ModuleLoader__.load({
       const loadCands = () => {
         fetch(`${API}/candidates`, { credentials: 'same-origin' })
           .then((r) => r.json())
-          .then((j) => { if (j && j.ok) setCands(j.items || []) })
+          .then((j) => {
+          if (!j || !j.ok) return
+          const items = j.items || []
+          setCands(items)
+          setPicked((prev) => {
+            const alive = new Set(items.map((x) => x.id))
+            const next = {}
+            for (const [id, on] of Object.entries(prev)) if (on && alive.has(id)) next[id] = true
+            return next
+          })
+        })
           .catch(() => {})
       }
 
