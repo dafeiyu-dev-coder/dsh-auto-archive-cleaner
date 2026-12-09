@@ -428,3 +428,21 @@ test('工作区路径白名单带反斜杠也能命中', async () => {
     cleanup(home)
   }
 })
+
+test('补清遗留条目后即时落盘，不会每轮重做', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    writeState(home, {}, {})
+    const statePath = path.join(home, 'auto-archive-cleaner', 'state.json')
+    const st = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+    st.pendingCleanup = ['ghost']
+    fs.writeFileSync(statePath, JSON.stringify(st), 'utf8')
+    // 第一轮：没有待删会话（targets 为空），但补清结果必须写回
+    await runOnce(home, { graceHours: 24 })
+    const after = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+    assert.deepEqual(after.pendingCleanup, [], '补清后应为空')
+  } finally {
+    cleanup(home)
+  }
+})

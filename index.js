@@ -267,7 +267,7 @@ function manualDelete(paths, ids, options, logger) {
     const id = normalize(raw)
     const dir = dirs.get(id)
     if (!dir) { deletedIds.push(id); continue }
-    if (!findSessionLog(dir)) continue
+    if (!findSessionLog(dir)) { deletedIds.push(id); continue }
     const mtime = sessionLogMtime(dir) || 0
     if (mtime && Date.now() - mtime < 60_000) {
       logger?.warn?.(`auto-archive-cleaner: 跳过正在写入的会话 ${id}`)
@@ -521,6 +521,14 @@ function cleanup(logger, options, paths) {
       if (pendingResult.changed) {
         logger?.info?.(`auto-archive-cleaner: 补清上一轮遗留的 ${pendingLeft.length} 个注册表条目`)
         pendingLeft = []
+        // 立刻落盘：否则下面命中为空提前返回时，这轮结果会丢，下一轮重做
+        writeState(paths, {
+          version: 1,
+          seen: state.seen,
+          retry: state.retry,
+          pendingCleanup: [],
+          history: state.history,
+        }, logger)
       }
     } catch {}
   }

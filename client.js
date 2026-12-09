@@ -257,8 +257,9 @@ window.__ModuleLoader__.load({
           },
         }
         for (const [key] of NUMBERS) {
+          const [lo, hi] = LIMITS[key] || [0, Infinity]
           const n = Number(form[key])
-          patch[key] = Number.isFinite(n) ? n : 0
+          patch[key] = Math.min(hi, Math.max(lo, Number.isFinite(n) ? n : 0))
         }
         fetch(`${API}/config`, {
           method: 'POST',
@@ -308,8 +309,14 @@ window.__ModuleLoader__.load({
             max: LIMITS[key] ? LIMITS[key][1] : undefined,
             value: form[key] ?? 0,
             onChange: (e) => {
-              const raw = e.target.value === '' ? 0 : Number(e.target.value)
+              const text = e.target.value
+              if (text === '' || text === '-') { set(key, text); return }
+              const raw = Number(text)
+              set(key, Number.isFinite(raw) ? raw : text)
+            },
+            onBlur: (e) => {
               const [lo, hi] = LIMITS[key] || [0, Infinity]
+              const raw = Number(e.target.value)
               set(key, Math.min(hi, Math.max(lo, Number.isFinite(raw) ? raw : 0)))
             },
           }),
@@ -361,7 +368,6 @@ window.__ModuleLoader__.load({
                 },
               }, '只观察模式')),
             h('div', { style: C.hint }, '「预览一次」永远不删；「立即清理」无视 dryRun 直接删；手动删除不看白名单。'),
-            status ? h('div', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null,
             logs.length > 0 ? h('pre', {
               style: { maxHeight: 180, overflow: 'auto', fontSize: 12, lineHeight: 1.5, margin: 0, padding: 10,
                 borderRadius: 8, background: 'color-mix(in srgb, currentColor 6%, transparent)' },
