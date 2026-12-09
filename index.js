@@ -173,17 +173,26 @@ function dirSize(root) {
   return total
 }
 
-function pruneEmptyWorkspaceDirs(paths, logger) {
+function pruneEmptyWorkspaceDirs(paths, logger, onlyDirs) {
+  let list
   try {
-    for (const entry of readdirSync(paths.sessions, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
-      const wsDir = join(paths.sessions, entry.name)
-      try {
-        if (readdirSync(wsDir).length === 0) rmSync(wsDir, { recursive: true, force: true })
-      } catch {}
+    if (onlyDirs && onlyDirs.size > 0) {
+      list = [...onlyDirs]
+    } else if (onlyDirs) {
+      return
+    } else {
+      list = readdirSync(paths.sessions, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => join(paths.sessions, e.name))
     }
   } catch (error) {
     logger?.warn?.(`auto-archive-cleaner: 清理空分组失败：${error?.message ?? error}`)
+    return
+  }
+  for (const wsDir of list) {
+    try {
+      if (existsSync(wsDir) && readdirSync(wsDir).length === 0) rmSync(wsDir, { recursive: true, force: true })
+    } catch {}
   }
 }
 
@@ -258,6 +267,7 @@ function cleanup(logger, options, paths) {
   let deleted = 0
   let bytes = 0
   const deletedIds = []
+  const emptiedParents = new Set()
   for (const target of batch) {
     const info = dirs.get(target.id)
     if (dryRun) {
@@ -271,6 +281,7 @@ function cleanup(logger, options, paths) {
       deleted += 1
       bytes += size
       deletedIds.push(target.id)
+      emptiedParents.add(dirname(info.dir))
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: 删除 ${target.id} 失败：${error?.message ?? error}`)
     }
@@ -293,7 +304,7 @@ function cleanup(logger, options, paths) {
     } catch {}
   }
 
-  pruneEmptyWorkspaceDirs(paths, logger)
+  pruneEmptyWorkspaceDirs(paths, logger, emptiedParents)
 
   // 已删掉的 id 从状态表里移除；仍在归档集合里的保留它第一次出现的时间
   const deletedKeys = new Set(deletedIds.map(normalize))
