@@ -189,7 +189,7 @@ function cleanup(logger, options) {
     seen[key] = first
     if (now - first >= graceMs) eligible.push(id)
   }
-  writeState({ version: 1, seen })
+  if (!dryRun) writeState({ version: 1, seen })
 
   const dirs = collectSessionDirs()
 
