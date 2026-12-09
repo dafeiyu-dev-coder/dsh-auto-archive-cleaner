@@ -1,4 +1,4 @@
-﻿/**
+/**
  * dsh-auto-archive-cleaner
  *
  * 定时清理 DSH 会话：按「归档宽限期」和(可选的)「闲置天数」两条规则，
@@ -200,6 +200,45 @@ function pruneEmptyWorkspaceDirs(paths, logger, onlyDirs) {
       if (existsSync(wsDir) && readdirSync(wsDir).length === 0) rmSync(wsDir, { recursive: true, force: true })
     } catch {}
   }
+}
+
+/** 跨进程锁：多开或热重载时同一份数据只允许一轮清理，避免注册表互相覆盖。 */
+function acquireLock(paths, logger) {
+  const lockFile = join(dirname(paths.stateFile), 'run.lock')
+  const take = () => {
+    try {
+      mkdirSync(dirname(lockFile), { recursive: true })
+      writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx' })
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (!take()) {
+    let stale = false
+    try {
+      const info = JSON.parse(readFileSync(lockFile, 'utf8'))
+      const age = Date.now() - Number(info.at)
+      let alive = false
+      if (Number.isInteger(info.pid) && info.pid > 0) {
+        try { process.kill(info.pid, 0); alive = true } catch { alive = false }
+      }
+      stale = !alive || !Number.isFinite(age) || age > 10 * 60_000
+    } catch {
+      stale = true
+    }
+    if (stale) {
+      try { rmSync(lockFile, { force: true }) } catch {}
+      if (!take()) {
+        logger?.info?.('auto-archive-cleaner: 另一个实例正在清理，本轮跳过')
+        return null
+      }
+    } else {
+      logger?.info?.('auto-archive-cleaner: 另一个实例正在清理，本轮跳过')
+      return null
+    }
+  }
+  return () => { try { rmSync(lockFile, { force: true }) } catch {} }
 }
 
 function cleanup(logger, options, paths) {
@@ -431,10 +470,15 @@ export function apply(ctx, rawConfig) {
 
   const run = () => {
     if (disposed) return
+    let release = null
     try {
+      release = acquireLock(paths, logger)
+      if (!release) return
       cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent }, paths)
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
+    } finally {
+      if (release) release()
     }
   }
 
