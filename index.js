@@ -127,6 +127,23 @@ function removeFromRegistry(ids) {
   return { changed: true, removedIds, removedRefs }
 }
 
+/** 目录全量大小（含附件、资产等子目录）。 */
+function dirSize(root) {
+  let total = 0
+  const stack = [root]
+  try {
+    while (stack.length > 0) {
+      const cur = stack.pop()
+      for (const entry of readdirSync(cur, { withFileTypes: true })) {
+        const full = join(cur, entry.name)
+        if (entry.isDirectory()) { stack.push(full); continue }
+        try { total += statSync(full).size } catch {}
+      }
+    }
+  } catch {}
+  return total
+}
+
 function pruneEmptyWorkspaceDirs(logger) {
   try {
     for (const entry of readdirSync(SESSIONS, { withFileTypes: true })) {
@@ -142,7 +159,7 @@ function pruneEmptyWorkspaceDirs(logger) {
 }
 
 function cleanup(logger, options) {
-  const { graceHours, dryRun, idleDays, idleIncludeActive } = options
+  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun } = options
   if (!existsSync(REGISTRY)) {
     logger?.info?.(`auto-archive-cleaner: 本机没有 ${REGISTRY}，跳过`)
     return
@@ -201,10 +218,16 @@ function cleanup(logger, options) {
     return
   }
 
+  const limit = Number.isFinite(maxDeletesPerRun) && maxDeletesPerRun > 0 ? Math.floor(maxDeletesPerRun) : 50
+  const batch = targets.slice(0, limit)
+  if (targets.length > batch.length) {
+    logger?.info?.(`auto-archive-cleaner: 本轮命中 ${targets.length} 个，按上限 ${limit} 个只处理前 ${batch.length} 个，剩下的下一轮继续`)
+  }
+
   let deleted = 0
   let bytes = 0
   const deletedIds = []
-  for (const target of targets) {
+  for (const target of batch) {
     const info = dirs.get(target.id)
     if (dryRun) {
       logger?.info?.(`auto-archive-cleaner: [dryRun] 将删除 ${target.id}（${target.label}）${info ? ` ${info.dir}` : '（目录不存在）'}`)
@@ -212,8 +235,7 @@ function cleanup(logger, options) {
     }
     if (!info) { deletedIds.push(target.id); continue }
     try {
-      let size = 0
-      try { size = statSync(join(info.dir, 'session.v4.jsonl.zstd')).size } catch {}
+      const size = dirSize(info.dir)
       rmSync(info.dir, { recursive: true, force: true })
       deleted += 1
       bytes += size
@@ -276,6 +298,9 @@ export function apply(ctx, rawConfig) {
   const graceHours = Number.isFinite(config.graceHours) && config.graceHours >= 0 ? config.graceHours : 24
   const idleDays = Number.isFinite(config.idleDays) && config.idleDays > 0 ? config.idleDays : 0
   const idleIncludeActive = config.idleIncludeActive === true
+  const maxDeletesPerRun = Number.isFinite(config.maxDeletesPerRun) && config.maxDeletesPerRun > 0
+    ? Math.floor(config.maxDeletesPerRun)
+    : 50
   const dryRun = config.dryRun === true
   const logger = ctx?.logger ?? console
 
@@ -301,7 +326,7 @@ export function apply(ctx, rawConfig) {
   const run = () => {
     if (disposed) return
     try {
-      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive })
+      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun })
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     }
