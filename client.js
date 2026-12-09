@@ -364,6 +364,8 @@ window.__ModuleLoader__.load({
               background: 'color-mix(in srgb, Canvas 94%, transparent)', backdropFilter: 'blur(8px)',
             } },
               h('button', { style: C.btn, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
+              h('button', { style: C.btnInfo, disabled: busy, onClick: () => act('preview') }, '预览一次'),
+              h('button', { style: C.btnDanger, disabled: busy, onClick: () => act('run') }, '立即清理'),
               status ? h('span', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null),
             h('div', { style: C.section }, '自动归档清理'),
             h('div', { style: C.hint }, `数据目录：${state.home || '(未知)'}`),
