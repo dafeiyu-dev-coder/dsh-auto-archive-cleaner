@@ -1,4 +1,4 @@
-﻿/**
+/**
  * dsh-auto-archive-cleaner
  *
  * 定时清理 DSH 会话：按「归档宽限期」和(可选的)「闲置天数」两条规则，
@@ -64,10 +64,11 @@ function readState(paths) {
   try {
     const parsed = JSON.parse(readFileSync(paths.stateFile, 'utf8'))
     if (parsed && typeof parsed === 'object' && parsed.seen && typeof parsed.seen === 'object') {
-      return { version: 1, seen: parsed.seen }
+      const retry = parsed.retry && typeof parsed.retry === 'object' ? parsed.retry : {}
+      return { version: 1, seen: parsed.seen, retry }
     }
   } catch {}
-  return { version: 1, seen: {} }
+  return { version: 1, seen: {}, retry: {} }
 }
 
 let stateWriteWarned = false
@@ -237,7 +238,7 @@ function cleanup(logger, options, paths) {
     seen[key] = first
     if (now - first >= graceMs) eligible.push(id)
   }
-  if (!dryRun) writeState(paths, { version: 1, seen }, logger)
+  if (!dryRun) writeState(paths, { version: 1, seen, retry: state.retry }, logger)
 
   const dirs = scanSessions(paths)
 
@@ -267,16 +268,25 @@ function cleanup(logger, options, paths) {
     return
   }
 
+  const retryMap = { ...state.retry }
+  const actionable = targets.filter((t) => !(Number(retryMap[t.id]) > now))
+  const backingOff = targets.length - actionable.length
+  if (actionable.length === 0) {
+    logger?.info?.(`auto-archive-cleaner: ${backingOff} 个会话上次删除失败，正在退避重试，稍后再试`)
+    return
+  }
+
   const limit = Number.isFinite(maxDeletesPerRun) && maxDeletesPerRun > 0 ? Math.floor(maxDeletesPerRun) : 50
-  const batch = targets.slice(0, limit)
-  if (targets.length > batch.length) {
-    logger?.info?.(`auto-archive-cleaner: 本轮命中 ${targets.length} 个，按上限 ${limit} 个只处理前 ${batch.length} 个，剩下的下一轮继续`)
+  const batch = actionable.slice(0, limit)
+  if (actionable.length > batch.length) {
+    logger?.info?.(`auto-archive-cleaner: 本轮命中 ${actionable.length} 个，按上限 ${limit} 个只处理前 ${batch.length} 个，剩下的下一轮继续`)
   }
 
   let deleted = 0
   let bytes = 0
   const deletedIds = []
   const emptiedParents = new Set()
+  let retryAfter = 0
   for (const target of batch) {
     const dir = dirs.get(target.id)
     if (dryRun) {
@@ -293,8 +303,11 @@ function cleanup(logger, options, paths) {
       bytes += size
       deletedIds.push(target.id)
       emptiedParents.add(dirname(dir))
+      delete retryMap[target.id]
     } catch (error) {
-      logger?.warn?.(`auto-archive-cleaner: 删除 ${target.id} 失败：${error?.message ?? error}`)
+      retryAfter += 1
+      retryMap[target.id] = now + 30 * 60_000
+      logger?.warn?.(`auto-archive-cleaner: 删除 ${target.id} 失败，30 分钟后再试：${error?.message ?? error}`)
     }
   }
 
@@ -326,7 +339,11 @@ function cleanup(logger, options, paths) {
   for (const [key, ts] of Object.entries(readState(paths).seen)) {
     if (!deletedKeys.has(key)) nextSeen[key] ??= ts
   }
-  writeState(paths, { version: 1, seen: nextSeen }, logger)
+  const nextRetry = {}
+  for (const [id, ts] of Object.entries(retryMap)) {
+    if (Number(ts) > now) nextRetry[id] = ts
+  }
+  writeState(paths, { version: 1, seen: nextSeen, retry: nextRetry }, logger)
 
   const idleDeleted = targets.filter((t) => !eligibleKeys.has(t.id) && deletedKeys.has(t.id)).length
   logger?.info?.(
