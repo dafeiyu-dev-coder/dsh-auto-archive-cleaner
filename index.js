@@ -91,8 +91,8 @@ function findSessionLog(dir) {
   }
 }
 
-/** 扫描所有工作区目录，返回 normalized id -> { dir, mtime }（mtime 为会话日志最后写入时间）。 */
-function collectSessionDirs(paths) {
+/** 扫描所有工作区目录，返回 normalized id -> 会话目录（只做目录遍历，不 stat 文件）。 */
+function scanSessions(paths) {
   const dirs = new Map()
   let workspaces = []
   try {
@@ -108,16 +108,16 @@ function collectSessionDirs(paths) {
     } catch {
       continue
     }
-    for (const child of children) {
-      const dir = join(wsPath, child.name)
-      const logFile = findSessionLog(dir)
-      if (!logFile) continue
-      let mtime = 0
-      try { mtime = statSync(logFile).mtimeMs } catch {}
-      dirs.set(normalize(child.name), { dir, mtime })
-    }
+    for (const child of children) dirs.set(normalize(child.name), join(wsPath, child.name))
   }
   return dirs
+}
+
+/** 会话日志的 mtime；目录里没有日志文件时返回 null。 */
+function sessionLogMtime(dir) {
+  const log = findSessionLog(dir)
+  if (!log) return null
+  try { return statSync(log).mtimeMs } catch { return null }
 }
 
 /** 从注册表移除给定 id（只移除这些，保留其他归档项）。 */
@@ -231,7 +231,7 @@ function cleanup(logger, options, paths) {
   }
   if (!dryRun) writeState(paths, { version: 1, seen })
 
-  const dirs = collectSessionDirs(paths)
+  const dirs = scanSessions(paths)
 
   // 规则二：多久没动过就删（只处理非归档会话；归档的走上面的宽限期，避免绕过后悔期）
   // 非归档会话可能正被宿主打开（只是没发消息），所以默认不动，需显式开启 idleIncludeActive。
@@ -239,9 +239,10 @@ function cleanup(logger, options, paths) {
   if (idleDays > 0 && idleIncludeActive) {
     const idleMs = idleDays * 86_400_000
     const archivedKeys = new Set(ids.map(normalize))
-    for (const [id, info] of dirs) {
+    for (const [id, dir] of dirs) {
       if (archivedKeys.has(id)) continue
-      if (info.mtime > 0 && now - info.mtime >= idleMs) idle.push(id)
+      const mtime = sessionLogMtime(dir)
+      if (mtime && now - mtime >= idleMs) idle.push(id)
     }
   }
 
@@ -269,19 +270,21 @@ function cleanup(logger, options, paths) {
   const deletedIds = []
   const emptiedParents = new Set()
   for (const target of batch) {
-    const info = dirs.get(target.id)
+    const dir = dirs.get(target.id)
     if (dryRun) {
-      logger?.info?.(`auto-archive-cleaner: [dryRun] 将删除 ${target.id}（${target.label}）${info ? ` ${info.dir}` : '（目录不存在）'}`)
+      logger?.info?.(`auto-archive-cleaner: [dryRun] 将删除 ${target.id}（${target.label}）${dir ? ` ${dir}` : '（目录不存在）'}`)
       continue
     }
-    if (!info) { deletedIds.push(target.id); continue }
+    if (!dir) { deletedIds.push(target.id); continue }
+    // 目录在但里面没有会话日志：不是会话目录，不动它
+    if (!findSessionLog(dir)) { continue }
     try {
-      const size = dirSize(info.dir)
-      rmSync(info.dir, { recursive: true, force: true })
+      const size = dirSize(dir)
+      rmSync(dir, { recursive: true, force: true })
       deleted += 1
       bytes += size
       deletedIds.push(target.id)
-      emptiedParents.add(dirname(info.dir))
+      emptiedParents.add(dirname(dir))
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: 删除 ${target.id} 失败：${error?.message ?? error}`)
     }
