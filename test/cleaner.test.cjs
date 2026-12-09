@@ -1,0 +1,226 @@
+/**
+ * 会在临时目录里造一套假的 DSH 数据，然后导入插件跑一轮，断言结果。
+ * 运行：node --test test/
+ */
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
+
+const INDEX = pathToFileURL(path.resolve(__dirname, '..', 'index.js')).href
+let seq = 0
+async function loadPlugin() {
+  seq += 1
+  return import(`${INDEX}?case=${seq}`)
+}
+
+function makeHome() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cleaner-test-'))
+}
+
+function addSession(home, workspace, rawId, ageDays = 0, logName = 'session.v4.jsonl.zstd') {
+  const dir = path.join(home, 'sessions', workspace, `session-${rawId}`)
+  fs.mkdirSync(dir, { recursive: true })
+  const log = path.join(dir, logName)
+  fs.writeFileSync(log, Buffer.alloc(512))
+  if (ageDays > 0) {
+    const t = new Date(Date.now() - ageDays * 86_400_000)
+    fs.utimesSync(log, t, t)
+  }
+  return dir
+}
+
+function writeRegistry(home, archivedIds) {
+  fs.mkdirSync(path.join(home, 'storages'), { recursive: true })
+  fs.writeFileSync(
+    path.join(home, 'storages', 'workspace.json'),
+    JSON.stringify({ unit: { name: 'workspace', version: 2 }, global: { archivedSessionIds: archivedIds }, tables: { workspaces: {} } }),
+  )
+}
+
+function writeState(home, seen, retry) {
+  fs.mkdirSync(path.join(home, 'auto-archive-cleaner'), { recursive: true })
+  fs.writeFileSync(
+    path.join(home, 'auto-archive-cleaner', 'state.json'),
+    JSON.stringify({ version: 1, seen, retry: retry || {} }),
+  )
+}
+
+async function runOnce(home, config) {
+  const logs = []
+  const mod = await loadPlugin()
+  const ctx = { logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) }, effect: () => {} }
+  mod.apply(ctx, { home, startupDelaySeconds: 0, intervalMinutes: 600, ...config })
+  await new Promise((r) => setTimeout(r, 200))
+  return logs
+}
+
+function cleanup(home) {
+  fs.rmSync(home, { recursive: true, force: true })
+}
+
+test('归档会话第一次只登记，宽限期到后才删', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'a1')
+    writeRegistry(home, ['session-a1'])
+    await runOnce(home, { graceHours: 24 })
+    assert.equal(fs.existsSync(dir), true, '第一次看到不应该删')
+    const state = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.equal(typeof state.seen.a1, 'number')
+
+    writeState(home, { a1: Date.now() - 25 * 3_600_000 })
+    await runOnce(home, { graceHours: 24 })
+    assert.equal(fs.existsSync(dir), false, '超过宽限期应该删掉')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('闲置删除需要 idleIncludeActive', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'old1', 30)
+    writeRegistry(home, [])
+    await runOnce(home, { idleDays: 7 })
+    assert.equal(fs.existsSync(dir), true, '未开启 idleIncludeActive 时不应删')
+    await runOnce(home, { idleDays: 7, idleIncludeActive: true })
+    assert.equal(fs.existsSync(dir), false, '开启后应删掉')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('闲置规则不碰归档会话，宽限期不被绕过', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'old2', 30)
+    writeRegistry(home, ['session-old2'])
+    await runOnce(home, { idleDays: 7, idleIncludeActive: true, graceHours: 24 })
+    assert.equal(fs.existsSync(dir), true, '归档会话应等宽限期')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('maxDeletesPerRun 限制单轮删除数量', async () => {
+  const home = makeHome()
+  try {
+    const ids = []
+    const dirs = []
+    for (let i = 0; i < 20; i += 1) {
+      const id = `cap${i}`
+      ids.push(`session-${id}`)
+      dirs.push(addSession(home, '--w--', id))
+    }
+    writeRegistry(home, ids)
+    const seen = {}
+    for (let i = 0; i < 20; i += 1) seen[`cap${i}`] = Date.now() - 3_600_000
+    writeState(home, seen)
+    await runOnce(home, { graceHours: 0, maxDeletesPerRun: 5 })
+    const left = dirs.filter((d) => fs.existsSync(d)).length
+    assert.equal(left, 15, '只应删 5 个')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('maxDeletesPerRun=0 只观察不删除', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'obs1')
+    writeRegistry(home, ['session-obs1'])
+    writeState(home, { obs1: Date.now() - 3_600_000 })
+    const logs = await runOnce(home, { graceHours: 0, maxDeletesPerRun: 0 })
+    assert.equal(fs.existsSync(dir), true, '不应删除')
+    assert.ok(logs.some((l) => l.includes('只观察')), '应有观察日志')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('dryRun 不删文件、不写状态', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'dry1')
+    writeRegistry(home, ['session-dry1'])
+    await runOnce(home, { dryRun: true, graceHours: 0 })
+    assert.equal(fs.existsSync(dir), true)
+    assert.equal(fs.existsSync(path.join(home, 'auto-archive-cleaner', 'state.json')), false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('删除失败后进入退避，下一轮跳过', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'bk1')
+    writeRegistry(home, ['session-bk1'])
+    writeState(home, { bk1: Date.now() - 3_600_000 }, { bk1: Date.now() + 3_600_000 })
+    const logs = await runOnce(home, { graceHours: 0 })
+    assert.equal(fs.existsSync(dir), true, '退避期内不应重试')
+    assert.ok(logs.some((l) => l.includes('退避')), '应有退避日志')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('注册表缺 global 时自动补齐并清理', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'ng1', 30)
+    fs.mkdirSync(path.join(home, 'storages'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'storages', 'workspace.json'), JSON.stringify({ unit: { name: 'workspace', version: 2 }, tables: { workspaces: {} } }))
+    await runOnce(home, { idleDays: 7, idleIncludeActive: true })
+    assert.equal(fs.existsSync(dir), false)
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.ok(reg.global && Array.isArray(reg.global.archivedSessionIds))
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('日志文件名变化也能识别', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'v5', 30, 'session.v5.jsonl.zstd')
+    writeRegistry(home, [])
+    await runOnce(home, { idleDays: 7, idleIncludeActive: true })
+    assert.equal(fs.existsSync(dir), false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('只清理本次删空的目录，不碰别的空目录', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'pr1')
+    fs.mkdirSync(path.join(home, 'sessions', '--other-empty--'), { recursive: true })
+    writeRegistry(home, ['session-pr1'])
+    writeState(home, { pr1: Date.now() - 3_600_000 })
+    await runOnce(home, { graceHours: 0 })
+    assert.equal(fs.existsSync(dir), false)
+    assert.equal(fs.existsSync(path.join(home, 'sessions', '--other-empty--')), true)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('非会话目录不会被误删', async () => {
+  const home = makeHome()
+  try {
+    const odd = path.join(home, 'sessions', '--w--', 'session-odd1')
+    fs.mkdirSync(odd, { recursive: true })
+    fs.writeFileSync(path.join(odd, 'notes.txt'), 'x')
+    writeRegistry(home, ['session-odd1'])
+    writeState(home, { odd1: Date.now() - 3_600_000 })
+    await runOnce(home, { graceHours: 0 })
+    assert.equal(fs.existsSync(odd), true, '没有会话日志的目录不该删')
+  } finally {
+    cleanup(home)
+  }
+})
