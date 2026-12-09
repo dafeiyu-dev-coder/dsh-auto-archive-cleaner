@@ -65,10 +65,11 @@ function readState(paths) {
     const parsed = JSON.parse(readFileSync(paths.stateFile, 'utf8'))
     if (parsed && typeof parsed === 'object' && parsed.seen && typeof parsed.seen === 'object') {
       const retry = parsed.retry && typeof parsed.retry === 'object' ? parsed.retry : {}
-      return { version: 1, seen: parsed.seen, retry }
+      const pendingCleanup = Array.isArray(parsed.pendingCleanup) ? parsed.pendingCleanup : []
+      return { version: 1, seen: parsed.seen, retry, pendingCleanup }
     }
   } catch {}
-  return { version: 1, seen: {}, retry: {} }
+  return { version: 1, seen: {}, retry: {}, pendingCleanup: [] }
 }
 
 let stateWriteWarned = false
@@ -221,6 +222,17 @@ function cleanup(logger, options, paths) {
   }
 
   const state = readState(paths)
+  // 上一轮删了目录但注册表没清干净（mtime 守卫命中）：优先补清，避免留下幽灵条目
+  let pendingLeft = Array.isArray(state.pendingCleanup) ? state.pendingCleanup.slice() : []
+  if (pendingLeft.length > 0 && !dryRun) {
+    try {
+      const pendingResult = removeFromRegistry(paths, pendingLeft)
+      if (pendingResult.changed) {
+        logger?.info?.(`auto-archive-cleaner: 补清上一轮遗留的 ${pendingLeft.length} 个注册表条目`)
+        pendingLeft = []
+      }
+    } catch {}
+  }
   const now = Date.now()
   const graceMs = graceHours * 3_600_000
   const seen = {}
@@ -238,7 +250,7 @@ function cleanup(logger, options, paths) {
     seen[key] = first
     if (now - first >= graceMs) eligible.push(id)
   }
-  if (!dryRun) writeState(paths, { version: 1, seen, retry: state.retry }, logger)
+  if (!dryRun) writeState(paths, { version: 1, seen, retry: state.retry, pendingCleanup: pendingLeft }, logger)
 
   const dirs = scanSessions(paths)
 
@@ -354,7 +366,13 @@ function cleanup(logger, options, paths) {
   for (const [id, ts] of Object.entries(retryMap)) {
     if (Number(ts) > now) nextRetry[id] = ts
   }
-  writeState(paths, { version: 1, seen: nextSeen, retry: nextRetry }, logger)
+  // 目录已删但注册表这轮没清成功：记下来，下一轮优先补清
+  let nextPending = pendingLeft
+  if (deletedIds.length > 0 && !registry.changed) {
+    const set = new Set([...pendingLeft, ...deletedIds.map(normalize)])
+    nextPending = [...set].slice(0, 500)
+  }
+  writeState(paths, { version: 1, seen: nextSeen, retry: nextRetry, pendingCleanup: nextPending }, logger)
 
   const idleDeleted = targets.filter((t) => !eligibleKeys.has(t.id) && deletedKeys.has(t.id)).length
   logger?.info?.(
