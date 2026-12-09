@@ -244,8 +244,9 @@ function cleanup(logger, options, paths) {
 
   // 规则二：多久没动过就删（只处理非归档会话；归档的走上面的宽限期，避免绕过后悔期）
   // 非归档会话可能正被宿主打开（只是没发消息），所以默认不动，需显式开启 idleIncludeActive。
+  const idleEnabled = idleDays > 0 && idleIncludeActive
   const idle = []
-  if (idleDays > 0 && idleIncludeActive) {
+  if (idleEnabled) {
     const idleMs = idleDays * 86_400_000
     const archivedKeys = new Set(ids.map(normalize))
     for (const [id, dir] of dirs) {
@@ -352,8 +353,9 @@ function cleanup(logger, options, paths) {
 
   const idleDeleted = targets.filter((t) => !eligibleKeys.has(t.id) && deletedKeys.has(t.id)).length
   logger?.info?.(
-    `auto-archive-cleaner: 归档 ${ids.length} 个（宽限 ${graceHours}h）+ 闲置 ${idle.length} 个（${idleDays} 天），`
-    + `删除 ${deleted} 个（${(bytes / 1048576).toFixed(1)}MB，其中闲置 ${idleDeleted} 个），`
+    `auto-archive-cleaner: 归档 ${ids.length} 个（宽限 ${graceHours}h）`
+    + (idleEnabled ? ` + 闲置 ${idle.length} 个（${idleDays} 天）` : '，闲置关闭')
+    + `，删除 ${deleted} 个（${(bytes / 1048576).toFixed(1)}MB，其中闲置 ${idleDeleted} 个），`
     + `注册表${registry.changed ? '已清理' : '未改动(' + registry.reason + ')'}，缓存 ${cached} 个`,
   )
 }
