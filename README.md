@@ -52,6 +52,7 @@ DSH 的「归档」只是把会话收进归档集合，磁盘上的会话记录�
     keepRecent: 0            # 最近 N 个会话不按闲置删（兜底，0=不保护）
     trashDays: 0             # >0 时先移进 auto-archive-cleaner/trash，保留这么多天再真删
     maxTotalMB: 0            # 会话总量超过这个 MB 就按最旧优先清
+    maxTotalGB: 0            # 同上，用 GB 表示（优先于 maxTotalMB）
     minFreeGB: 0             # 磁盘剩余低于这个 GB 就按最旧优先清
     protect:                 # 白名单，命中的永不删除（字符串按正则匹配）
       ids: ['^session-important']

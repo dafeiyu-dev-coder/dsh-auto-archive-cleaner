@@ -9,6 +9,16 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const API = '/auto-archive-cleaner/api'
 
+    const fmtSize = (bytes) => {
+      const n = Number(bytes) || 0
+      if (n < 1024) return n + ' B'
+      const units = ['KB', 'MB', 'GB', 'TB']
+      let v = n / 1024
+      let i = 0
+      while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1 }
+      return v.toFixed(1) + ' ' + units[i]
+    }
+
     const C = {
       card: { border: '1px solid var(--dsh-border, rgba(127,127,127,.25))', borderRadius: 10, padding: 16, display: 'grid', gap: 14 },
       row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
@@ -32,6 +42,7 @@ window.__ModuleLoader__.load({
       ['keepRecent', '最近 N 个不按闲置删'],
       ['trashDays', '隔离区保留天数（0=直接删）'],
       ['maxTotalMB', '会话总量上限 MB（0=关闭）'],
+      ['maxTotalGB', '会话总量上限 GB（优先于 MB）'],
       ['minFreeGB', '磁盘剩余下限 GB（0=关闭）'],
       ['runHoursStart', '执行窗口开始小时（-1=全天）'],
       ['runHoursEnd', '执行窗口结束小时（-1=全天）'],
@@ -284,7 +295,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'grid', gap: 8 } },
             h('div', { style: C.section }, '最近清理'),
             ...history.slice(-5).reverse().map((item, i) => h('div', { style: C.hint, key: String(item.at) + i },
-              `${new Date(item.at).toLocaleString()} · 删 ${item.deleted} 个 · ${(item.bytes / 1048576).toFixed(1)} MB${item.idle ? `（闲置 ${item.idle}）` : ''}`)),
+              `${new Date(item.at).toLocaleString()} · 删 ${item.deleted} 个 · ${fmtSize(item.bytes)}${item.idle ? `（闲置 ${item.idle}）` : ''}`)),
           )) : null,
         cands.length > 0 ? h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 8 } },
@@ -292,7 +303,7 @@ window.__ModuleLoader__.load({
             h('div', { style: C.hint }, '勾选后点「删除所选」，会走隔离区和注册表清理；白名单不参与手动删除。'),
             ...cands.slice(0, 20).map((c) => h('label', { style: { ...C.row, justifyContent: 'flex-start', gap: 8, cursor: 'pointer' }, key: c.id },
               h('input', { type: 'checkbox', checked: picked[c.id] === true, onChange: (e) => setPicked((prev) => ({ ...prev, [c.id]: e.target.checked })) }),
-              h('span', { style: { fontSize: 13 } }, `${c.id} · ${c.workspace} · ${c.ageDays} 天没动 · ${(c.size / 1048576).toFixed(1)} MB${c.archived ? ' · 已归档' : ''}`))),
+              h('span', { style: { fontSize: 13 } }, `${c.id} · ${c.workspace} · ${c.ageDays} 天没动 · ${fmtSize(c.size)}${c.archived ? ' · 已归档' : ''}`))),
             h('div', { style: { display: 'flex', gap: 10 } },
               h('button', { style: C.btn, disabled: busy, onClick: deletePicked }, '删除所选'),
               h('button', { style: C.btnGhost, disabled: busy, onClick: loadCands }, '刷新候选')),
@@ -301,11 +312,11 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'grid', gap: 8 } },
             h('div', { style: C.section }, '当前概况'),
             h('div', { style: C.hint },
-              `会话 ${stats.sessions} 个 · 已归档 ${stats.archived} 个 · 占用 ${(stats.totalBytes / 1048576).toFixed(1)} MB`),
+              `会话 ${stats.sessions} 个 · 已归档 ${stats.archived} 个 · 占用 ${fmtSize(stats.totalBytes)}`),
             h('div', { style: C.hint },
               `最早 ${stats.oldest ? new Date(stats.oldest).toLocaleString() : '—'} · 最近 ${stats.newest ? new Date(stats.newest).toLocaleString() : '—'}`),
             h('div', { style: C.hint },
-              `磁盘剩余 ${stats.freeBytes === null ? '未知' : (stats.freeBytes / 1024 ** 3).toFixed(1) + ' GB'} · 隔离区 ${stats.trashItems} 个 / ${(stats.trashBytes / 1048576).toFixed(1)} MB`),
+              `磁盘剩余 ${stats.freeBytes === null ? '未知' : fmtSize(stats.freeBytes)} · 隔离区 ${stats.trashItems} 个 / ${fmtSize(stats.trashBytes)}`),
             h('button', { style: C.btnGhost, onClick: () => { loadStats(); loadTrash() } }, '刷新概况'),
           )) : null,
         h('div', { style: C.card },
@@ -315,7 +326,7 @@ window.__ModuleLoader__.load({
               ? h('div', { style: C.hint }, '隔离区是空的。把「隔离区保留天数」设成大于 0，删除的会话会先放这里，过期才真删。')
               : trash.slice(0, 20).map((item) => h('div', { style: C.row, key: item.name },
                   h('span', { style: { fontSize: 13 } },
-                    `${item.id} · ${item.workspace} · ${item.ageDays} 天前 · ${(item.size / 1048576).toFixed(1)} MB`),
+                    `${item.id} · ${item.workspace} · ${item.ageDays} 天前 · ${fmtSize(item.size)}`),
                   h('button', { style: C.btnGhost, disabled: busy, onClick: () => restore(item.name) }, '恢复'))))),
       )
     }

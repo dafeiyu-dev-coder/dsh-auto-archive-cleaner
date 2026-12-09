@@ -94,6 +94,16 @@ function writeState(paths, state, logger) {
 }
 
 /** 找到一个会话目录里的日志文件，兼容以后的命名变化。 */
+function formatSize(bytes) {
+  const n = Number(bytes) || 0
+  if (n < 1024) return n + ' B'
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = n / 1024
+  let i = 0
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i += 1 }
+  return value.toFixed(1) + ' ' + units[i]
+}
+
 function findSessionLog(dir) {
   const direct = join(dir, 'session.v4.jsonl.zstd')
   if (existsSync(direct)) return direct
@@ -470,7 +480,7 @@ function purgeTrash(paths, keepDays, logger) {
 }
 
 function cleanup(logger, options, paths) {
-  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, minFreeGB } = options
+  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB } = options
   if (!existsSync(paths.registry)) {
     logger?.info?.(`auto-archive-cleaner: 本机没有 ${paths.registry}，跳过`)
     return
@@ -533,6 +543,7 @@ function cleanup(logger, options, paths) {
 
   // 规则二：多久没动过就删（只处理非归档会话；归档的走上面的宽限期，避免绕过后悔期）
   // 非归档会话可能正被宿主打开（只是没发消息），所以默认不动，需显式开启 idleIncludeActive。
+  const totalLimitBytes = maxTotalGB > 0 ? maxTotalGB * 1024 ** 3 : maxTotalMB * 1048576
   const idleEnabled = idleDays > 0 && idleIncludeActive
   const idle = []
   if (idleEnabled) {
@@ -556,7 +567,7 @@ function cleanup(logger, options, paths) {
 
   // 容量规则：会话总量超过 maxTotalMB，或磁盘剩余低于 minFreeGB，就按最旧优先清
   const quotaTargets = []
-  if ((maxTotalMB > 0 || minFreeGB > 0) && dirs.size > 0) {
+  if ((totalLimitBytes > 0 || minFreeGB > 0) && dirs.size > 0) {
     const sizes = new Map()
     let totalBytes = 0
     for (const [id, dir] of dirs) {
@@ -569,11 +580,11 @@ function cleanup(logger, options, paths) {
       const st = statfsSync(paths.sessions)
       freeBytes = Number(st.bavail) * Number(st.bsize)
     } catch {}
-    const overTotal = maxTotalMB > 0 && totalBytes > maxTotalMB * 1048576
+    const overTotal = totalLimitBytes > 0 && totalBytes > totalLimitBytes
     const lowFree = minFreeGB > 0 && freeBytes !== null && freeBytes < minFreeGB * 1024 ** 3
     if (overTotal || lowFree) {
       let needBytes = 0
-      if (overTotal) needBytes = Math.max(needBytes, totalBytes - maxTotalMB * 1048576)
+      if (overTotal) needBytes = Math.max(needBytes, totalBytes - totalLimitBytes)
       if (lowFree) needBytes = Math.max(needBytes, minFreeGB * 1024 ** 3 - freeBytes)
       const archivedAll = new Set(ids.map(normalize))
       let candidates = [...dirs.entries()]
@@ -732,7 +743,7 @@ function cleanup(logger, options, paths) {
   logger?.info?.(
     `auto-archive-cleaner: 归档 ${ids.length} 个（宽限 ${graceHours}h）`
     + (idleEnabled ? ` + 闲置命中 ${idleIds.length} 个（${idleDays} 天）` : '，闲置关闭')
-    + `，删除 ${deleted} 个（${(bytes / 1048576).toFixed(1)}MB，其中闲置 ${idleDeleted} 个），`
+    + `，删除 ${deleted} 个（${formatSize(bytes)}，其中闲置 ${idleDeleted} 个），`
     + `注册表${registry.changed ? '已清理' : '未改动(' + registry.reason + ')'}，缓存 ${cached} 个`,
   )
 }
@@ -756,6 +767,8 @@ export function apply(ctx, rawConfig) {
   const protect = config.protect && typeof config.protect === 'object' ? config.protect : null
   const trashDays = Number.isFinite(config.trashDays) && config.trashDays > 0 ? Math.floor(config.trashDays) : 0
   const maxTotalMB = Number.isFinite(config.maxTotalMB) && config.maxTotalMB > 0 ? Math.floor(config.maxTotalMB) : 0
+  const maxTotalGB = Number.isFinite(config.maxTotalGB) && config.maxTotalGB > 0 ? Number(config.maxTotalGB) : 0
+  const totalLimitBytes = maxTotalGB > 0 ? maxTotalGB * 1024 ** 3 : maxTotalMB * 1048576
   const minFreeGB = Number.isFinite(config.minFreeGB) && config.minFreeGB > 0 ? Number(config.minFreeGB) : 0
   const runHoursStart = Number.isInteger(config.runHoursStart) ? Math.min(23, Math.max(0, config.runHoursStart)) : -1
   const runHoursEnd = Number.isInteger(config.runHoursEnd) ? Math.min(23, Math.max(0, config.runHoursEnd)) : -1
@@ -786,6 +799,7 @@ export function apply(ctx, rawConfig) {
     keepRecent,
     trashDays,
     maxTotalMB,
+    maxTotalGB,
     minFreeGB,
     runHoursStart,
     runHoursEnd,
@@ -904,7 +918,7 @@ export function apply(ctx, rawConfig) {
               deleted: result.deleted,
               bytes: result.bytes,
               registry: result.registry,
-              logs: [`手动删除 ${result.deleted} 个，${(result.bytes / 1048576).toFixed(1)} MB`],
+              logs: [`手动删除 ${result.deleted} 个，${formatSize(result.bytes)}`],
             })
             return
           }
@@ -992,7 +1006,7 @@ export function apply(ctx, rawConfig) {
     try {
       release = acquireLock(paths, logger)
       if (!release) return
-      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, minFreeGB }, paths)
+      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB }, paths)
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     } finally {
