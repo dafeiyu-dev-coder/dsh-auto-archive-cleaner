@@ -170,6 +170,23 @@ function removeFromRegistry(paths, ids) {
   return { changed: true, removedIds, removedRefs }
 }
 
+/** 目录全量大小（递归，含附件子目录），只给容量规则用。 */
+function dirSizeDeep(root) {
+  let total = 0
+  const stack = [root]
+  try {
+    while (stack.length > 0) {
+      const cur = stack.pop()
+      for (const entry of readdirSync(cur, { withFileTypes: true })) {
+        const full = join(cur, entry.name)
+        if (entry.isDirectory()) { stack.push(full); continue }
+        try { total += statSync(full).size } catch {}
+      }
+    }
+  } catch {}
+  return total
+}
+
 /** 会话目录顶层文件的总大小；只做一层 stat，避免大附件目录把主线程卡住。 */
 function dirSize(root) {
   let total = 0
@@ -543,7 +560,7 @@ function cleanup(logger, options, paths) {
     const sizes = new Map()
     let totalBytes = 0
     for (const [id, dir] of dirs) {
-      const size = dirSize(dir)
+      const size = dirSizeDeep(dir)
       sizes.set(id, size)
       totalBytes += size
     }
@@ -960,9 +977,17 @@ export function apply(ctx, rawConfig) {
   let disposed = false
   let timer
 
+  let lastWindowLogHour = -1
   const run = () => {
     if (disposed) return
-    if (!inRunWindow(runHoursStart, runHoursEnd, new Date().getHours())) return
+    const hour = new Date().getHours()
+    if (!inRunWindow(runHoursStart, runHoursEnd, hour)) {
+      if (lastWindowLogHour !== hour) {
+        lastWindowLogHour = hour
+        logger?.info?.(`auto-archive-cleaner: 当前 ${hour} 点不在执行窗口 ${runHoursStart}-${runHoursEnd}，本轮跳过`)
+      }
+      return
+    }
     let release = null
     try {
       release = acquireLock(paths, logger)
