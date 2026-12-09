@@ -273,7 +273,10 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
           h('button', {
             className: 'aac-step', type: 'button',
-            onClick: () => set(key, Math.max(0, (Number(form[key]) || 0) - 1)),
+            onClick: () => {
+              const [lo] = LIMITS[key] || [0, Infinity]
+              set(key, Math.max(lo, (Number(form[key]) || 0) - 1))
+            },
           }, '−'),
           h('input', {
             style: C.num, type: 'number',
@@ -288,7 +291,10 @@ window.__ModuleLoader__.load({
           }),
           h('button', {
             className: 'aac-step', type: 'button',
-            onClick: () => set(key, (Number(form[key]) || 0) + 1),
+            onClick: () => {
+              const [, hi] = LIMITS[key] || [0, Infinity]
+              set(key, Math.min(hi, (Number(form[key]) || 0) + 1))
+            },
           }, '+'),
         ))
 
@@ -350,7 +356,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'grid', gap: 8 } },
             h('div', { style: C.section }, '当前概况'),
             h('div', { style: C.hint },
-              `会话 ${stats.sessions} 个 · 已归档 ${stats.archived} 个 · 占用 ${fmtSize(stats.totalBytes)}`),
+              `会话 ${stats.sessions} 个 · 已归档 ${stats.archived} 个 · 占用约 ${fmtSize(stats.totalBytes)}`),
             h('div', { style: C.hint },
               `最早 ${stats.oldest ? new Date(stats.oldest).toLocaleString() : '—'} · 最近 ${stats.newest ? new Date(stats.newest).toLocaleString() : '—'}`),
             h('div', { style: C.hint },
@@ -365,7 +371,7 @@ window.__ModuleLoader__.load({
               : trash.slice(0, 20).map((item) => h('div', { className: 'aac-row', style: C.row, key: item.name },
                   h('span', { style: { fontSize: 13 } },
                     `${item.id} · ${item.workspace} · ${item.ageDays} 天前 · ${fmtSize(item.size)}`),
-                  h('button', { style: C.btnGhost, disabled: busy, onClick: () => restore(item.name) }, '恢复'))))),
+                  (item.legacy ? h('span', { style: C.hint }, '旧格式，到期自动清理') : h('button', { style: C.btnGhost, disabled: busy, onClick: () => restore(item.name) }, '恢复')))))),
       )
     }
 

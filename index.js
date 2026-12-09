@@ -449,7 +449,7 @@ function parseTrashName(name) {
 /** 把隔离区条目挪回原工作区；目标已存在则拒绝。 */
 function restoreFromTrash(paths, name) {
   const meta = parseTrashName(name)
-  if (!meta) return { ok: false, error: '无法识别的隔离区条目' }
+  if (!meta) return { ok: false, error: '这是升级前的旧格式条目，无法自动恢复；到期后会被清理' }
   const src = join(paths.trash, name)
   if (!existsSync(src)) return { ok: false, error: '条目不存在' }
   const dest = join(paths.sessions, meta.workspace, `session-${meta.id}`)
@@ -778,7 +778,6 @@ export function apply(ctx, rawConfig) {
   const trashDays = Number.isFinite(config.trashDays) && config.trashDays > 0 ? Math.floor(config.trashDays) : 0
   const maxTotalMB = Number.isFinite(config.maxTotalMB) && config.maxTotalMB > 0 ? Math.floor(config.maxTotalMB) : 0
   const maxTotalGB = Number.isFinite(config.maxTotalGB) && config.maxTotalGB > 0 ? Number(config.maxTotalGB) : 0
-  const totalLimitBytes = maxTotalGB > 0 ? maxTotalGB * 1024 ** 3 : maxTotalMB * 1048576
   const minFreeGB = Number.isFinite(config.minFreeGB) && config.minFreeGB > 0 ? Number(config.minFreeGB) : 0
   const runHoursStart = Number.isInteger(config.runHoursStart) ? Math.min(23, Math.max(0, config.runHoursStart)) : -1
   const runHoursEnd = Number.isInteger(config.runHoursEnd) ? Math.min(23, Math.max(0, config.runHoursEnd)) : -1
@@ -969,18 +968,24 @@ export function apply(ctx, rawConfig) {
           }
           if (req.method === 'GET' && action === 'trash') {
             const items = []
+            let legacy = 0
             try {
               for (const entry of readdirSync(paths.trash, { withFileTypes: true })) {
-                const meta = parseTrashName(entry.name)
-                if (!meta) continue
                 const full = join(paths.trash, entry.name)
                 let ageDays = 0
                 try { ageDays = Math.max(0, Math.floor((Date.now() - statSync(full).mtimeMs) / 86_400_000)) } catch {}
-                items.push({ name: entry.name, id: meta.id, workspace: meta.workspace, ageDays, size: entry.isDirectory() ? dirSize(full) : 0 })
+                const size = entry.isDirectory() ? dirSize(full) : 0
+                const meta = parseTrashName(entry.name)
+                if (!meta) {
+                  legacy += 1
+                  items.push({ name: entry.name, id: '(旧格式)', workspace: '升级前条目', ageDays, size, legacy: true })
+                  continue
+                }
+                items.push({ name: entry.name, id: meta.id, workspace: meta.workspace, ageDays, size, legacy: false })
               }
             } catch {}
             items.sort((a, b) => b.name.localeCompare(a.name))
-            sendJson(res, 200, { ok: true, items })
+            sendJson(res, 200, { ok: true, items, legacy })
             return
           }
           if (req.method === 'POST' && action === 'restore') {
