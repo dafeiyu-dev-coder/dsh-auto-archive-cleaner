@@ -31,6 +31,8 @@ window.__ModuleLoader__.load({
       ['idleDays', '闲置天数（0=关闭）'],
       ['keepRecent', '最近 N 个不按闲置删'],
       ['trashDays', '隔离区保留天数（0=直接删）'],
+      ['maxTotalMB', '会话总量上限 MB（0=关闭）'],
+      ['minFreeGB', '磁盘剩余下限 GB（0=关闭）'],
     ]
 
     const SWITCHES = [

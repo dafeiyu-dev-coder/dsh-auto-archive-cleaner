@@ -18,7 +18,7 @@
  * - 没有第三方依赖，只用 node: 内置模块。
  */
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -313,7 +313,7 @@ function purgeTrash(paths, keepDays, logger) {
 }
 
 function cleanup(logger, options, paths) {
-  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays } = options
+  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, minFreeGB } = options
   if (!existsSync(paths.registry)) {
     logger?.info?.(`auto-archive-cleaner: 本机没有 ${paths.registry}，跳过`)
     return
@@ -397,11 +397,54 @@ function cleanup(logger, options, paths) {
   }
   const idleIds = idleKeep.map((x) => x.id)
 
+  // 容量规则：会话总量超过 maxTotalMB，或磁盘剩余低于 minFreeGB，就按最旧优先清
+  const quotaTargets = []
+  if ((maxTotalMB > 0 || minFreeGB > 0) && dirs.size > 0) {
+    const sizes = new Map()
+    let totalBytes = 0
+    for (const [id, dir] of dirs) {
+      const size = dirSize(dir)
+      sizes.set(id, size)
+      totalBytes += size
+    }
+    let freeBytes = null
+    try {
+      const st = statfsSync(paths.sessions)
+      freeBytes = Number(st.bavail) * Number(st.bsize)
+    } catch {}
+    const overTotal = maxTotalMB > 0 && totalBytes > maxTotalMB * 1048576
+    const lowFree = minFreeGB > 0 && freeBytes !== null && freeBytes < minFreeGB * 1024 ** 3
+    if (overTotal || lowFree) {
+      let needBytes = 0
+      if (overTotal) needBytes = Math.max(needBytes, totalBytes - maxTotalMB * 1048576)
+      if (lowFree) needBytes = Math.max(needBytes, minFreeGB * 1024 ** 3 - freeBytes)
+      const archivedAll = new Set(ids.map(normalize))
+      const candidates = [...dirs.entries()]
+        .filter(([id]) => !archivedAll.has(id))
+        .map(([id]) => ({ id, size: sizes.get(id) || 0, mtime: sessionLogMtime(dirs.get(id)) || 0 }))
+        .filter((c) => c.size > 0)
+        .sort((a, b) => a.mtime - b.mtime)
+      let freed = 0
+      for (const c of candidates) {
+        if (freed >= needBytes) break
+        quotaTargets.push({ id: c.id, label: '容量上限' })
+        freed += c.size
+      }
+    }
+  }
+
   const eligibleKeys = new Set(eligible.map(normalize))
-  const allTargets = [
+  const seenTargets = new Set()
+  const allTargets = []
+  for (const t of [
     ...eligible.map((id) => ({ id: normalize(id), label: `归档宽限 ${graceHours}h 已到` })),
     ...idleIds.filter((id) => !eligibleKeys.has(id)).map((id) => ({ id, label: `闲置 ${idleDays} 天` })),
-  ]
+    ...quotaTargets,
+  ]) {
+    if (seenTargets.has(t.id)) continue
+    seenTargets.add(t.id)
+    allTargets.push(t)
+  }
 
   // 白名单：按会话 id 或所属工作区（路径/标题）保护，命中就永远不删
   const protectedTargets = protect ? filterProtected(allTargets, protect, workspaceIndex) : allTargets
@@ -547,6 +590,8 @@ export function apply(ctx, rawConfig) {
   const keepRecent = Number.isFinite(config.keepRecent) && config.keepRecent > 0 ? Math.floor(config.keepRecent) : 0
   const protect = config.protect && typeof config.protect === 'object' ? config.protect : null
   const trashDays = Number.isFinite(config.trashDays) && config.trashDays > 0 ? Math.floor(config.trashDays) : 0
+  const maxTotalMB = Number.isFinite(config.maxTotalMB) && config.maxTotalMB > 0 ? Math.floor(config.maxTotalMB) : 0
+  const minFreeGB = Number.isFinite(config.minFreeGB) && config.minFreeGB > 0 ? Number(config.minFreeGB) : 0
   const maxDeletesPerRun = Number.isFinite(config.maxDeletesPerRun) && config.maxDeletesPerRun >= 0
     ? Math.floor(config.maxDeletesPerRun)
     : 50
@@ -573,6 +618,8 @@ export function apply(ctx, rawConfig) {
     idleIncludeActive,
     keepRecent,
     trashDays,
+    maxTotalMB,
+    minFreeGB,
     maxDeletesPerRun,
     dryRun,
     protect: protect && typeof protect === 'object'
@@ -630,7 +677,7 @@ export function apply(ctx, rawConfig) {
     try {
       release = acquireLock(paths, logger)
       if (!release) return
-      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays }, paths)
+      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, minFreeGB }, paths)
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     } finally {

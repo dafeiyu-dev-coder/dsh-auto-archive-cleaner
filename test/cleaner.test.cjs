@@ -277,6 +277,30 @@ test('上一轮遗留的注册表条目会被补清', async () => {
   }
 })
 
+test('容量上限按最旧的先删', async () => {
+  const home = makeHome()
+  try {
+    function mk(id, mb, ageHours) {
+      const dir = path.join(home, 'sessions', '--w--', 'session-' + id)
+      fs.mkdirSync(dir, { recursive: true })
+      const log = path.join(dir, 'session.v4.jsonl.zstd')
+      fs.writeFileSync(log, Buffer.alloc(mb * 1048576))
+      const t = new Date(Date.now() - ageHours * 3_600_000)
+      fs.utimesSync(log, t, t)
+      return dir
+    }
+    const old = mk('old', 2, 30)
+    const mid = mk('mid', 2, 10)
+    const fresh = mk('new', 2, 1)
+    writeRegistry(home, [])
+    await runOnce(home, { maxTotalMB: 4 })
+    assert.equal(fs.existsSync(old), false, '最旧的应该先删')
+    assert.equal(fs.existsSync(mid) && fs.existsSync(fresh), true, '剩下的会话保留')
+  } finally {
+    cleanup(home)
+  }
+})
+
 test('keepRecent 保护最近的会话', async () => {
   const home = makeHome()
   try {
