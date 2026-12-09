@@ -142,7 +142,7 @@ function pruneEmptyWorkspaceDirs(logger) {
 }
 
 function cleanup(logger, options) {
-  const { graceHours, dryRun, idleDays } = options
+  const { graceHours, dryRun, idleDays, idleIncludeActive } = options
   if (!existsSync(REGISTRY)) {
     logger?.info?.(`auto-archive-cleaner: 本机没有 ${REGISTRY}，跳过`)
     return
@@ -177,8 +177,9 @@ function cleanup(logger, options) {
   const dirs = collectSessionDirs()
 
   // 规则二：多久没动过就删（只处理非归档会话；归档的走上面的宽限期，避免绕过后悔期）
+  // 非归档会话可能正被宿主打开（只是没发消息），所以默认不动，需显式开启 idleIncludeActive。
   const idle = []
-  if (idleDays > 0) {
+  if (idleDays > 0 && idleIncludeActive) {
     const idleMs = idleDays * 86_400_000
     const archivedKeys = new Set(ids.map(normalize))
     for (const [id, info] of dirs) {
@@ -274,6 +275,7 @@ export function apply(ctx, rawConfig) {
     : 30
   const graceHours = Number.isFinite(config.graceHours) && config.graceHours >= 0 ? config.graceHours : 24
   const idleDays = Number.isFinite(config.idleDays) && config.idleDays > 0 ? config.idleDays : 0
+  const idleIncludeActive = config.idleIncludeActive === true
   const dryRun = config.dryRun === true
   const logger = ctx?.logger ?? console
 
@@ -288,7 +290,10 @@ export function apply(ctx, rawConfig) {
   if (typeof config.sessionsRoot === 'string' && config.sessionsRoot.trim() !== '') {
     SESSIONS = config.sessionsRoot.trim()
   }
-  logger?.info?.(`auto-archive-cleaner: 数据目录 ${HOME}，归档宽限 ${graceHours}h，闲置删除 ${idleDays > 0 ? idleDays + ' 天' : '关闭'}`)
+  logger?.info?.(
+    `auto-archive-cleaner: 数据目录 ${HOME}，归档宽限 ${graceHours}h，`
+    + `闲置删除 ${idleDays > 0 ? (idleIncludeActive ? `${idleDays} 天（含未归档）` : `${idleDays} 天（仅归档会话）`) : '关闭'}`,
+  )
 
   let disposed = false
   let timer
@@ -296,7 +301,7 @@ export function apply(ctx, rawConfig) {
   const run = () => {
     if (disposed) return
     try {
-      cleanup(logger, { graceHours, dryRun, idleDays })
+      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive })
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     }
