@@ -80,6 +80,7 @@ window.__ModuleLoader__.load({
       const [logs, setLogs] = React.useState([])
       const [trash, setTrash] = React.useState([])
       const [stats, setStats] = React.useState(null)
+      const [history, setHistory] = React.useState([])
       const [busy, setBusy] = React.useState(false)
 
       const loadTrash = () => {
@@ -96,6 +97,13 @@ window.__ModuleLoader__.load({
           .catch(() => {})
       }
 
+      const loadHistory = () => {
+        fetch(`${API}/history`, { credentials: 'same-origin' })
+          .then((r) => r.json())
+          .then((j) => { if (j && j.ok) setHistory(j.history || []) })
+          .catch(() => {})
+      }
+
       const restore = (name) => {
         setBusy(true)
         fetch(`${API}/restore`, {
@@ -109,6 +117,7 @@ window.__ModuleLoader__.load({
             setStatus(j && j.ok ? '已恢复' : `恢复失败：${(j && j.error) || '未知错误'}`)
             loadTrash()
         loadStats()
+        loadHistory()
           })
           .catch((e) => { setBusy(false); setStatus(`恢复失败：${String(e && e.message || e)}`) })
       }
@@ -238,6 +247,12 @@ window.__ModuleLoader__.load({
                 borderRadius: 8, background: 'color-mix(in srgb, currentColor 6%, transparent)' },
             }, logs.join('\n')) : null,
           )),
+        history.length > 0 ? h('div', { style: C.card },
+          h('div', { style: { display: 'grid', gap: 8 } },
+            h('div', { style: C.section }, '最近清理'),
+            ...history.slice(-5).reverse().map((item, i) => h('div', { style: C.hint, key: String(item.at) + i },
+              `${new Date(item.at).toLocaleString()} · 删 ${item.deleted} 个 · ${(item.bytes / 1048576).toFixed(1)} MB${item.idle ? `（闲置 ${item.idle}）` : ''}`)),
+          )) : null,
         stats ? h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 8 } },
             h('div', { style: C.section }, '当前概况'),

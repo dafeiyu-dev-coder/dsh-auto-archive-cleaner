@@ -69,10 +69,11 @@ function readState(paths) {
     if (parsed && typeof parsed === 'object' && parsed.seen && typeof parsed.seen === 'object') {
       const retry = parsed.retry && typeof parsed.retry === 'object' ? parsed.retry : {}
       const pendingCleanup = Array.isArray(parsed.pendingCleanup) ? parsed.pendingCleanup : []
-      return { version: 1, seen: parsed.seen, retry, pendingCleanup }
+      const history = Array.isArray(parsed.history) ? parsed.history : []
+      return { version: 1, seen: parsed.seen, retry, pendingCleanup, history }
     }
   } catch {}
-  return { version: 1, seen: {}, retry: {}, pendingCleanup: [] }
+  return { version: 1, seen: {}, retry: {}, pendingCleanup: [], history: [] }
 }
 
 let stateWriteWarned = false
@@ -399,7 +400,7 @@ function cleanup(logger, options, paths) {
     seen[key] = first
     if (now - first >= graceMs) eligible.push(id)
   }
-  if (!dryRun) writeState(paths, { version: 1, seen, retry: state.retry, pendingCleanup: pendingLeft }, logger)
+  if (!dryRun) writeState(paths, { version: 1, seen, retry: state.retry, pendingCleanup: pendingLeft, history: state.history }, logger)
 
   const dirs = scanSessions(paths)
 
@@ -590,7 +591,12 @@ function cleanup(logger, options, paths) {
     const set = new Set([...pendingLeft, ...deletedIds.map(normalize)])
     nextPending = [...set].slice(0, 500)
   }
-  writeState(paths, { version: 1, seen: nextSeen, retry: nextRetry, pendingCleanup: nextPending }, logger)
+  let history = Array.isArray(state.history) ? state.history.slice() : []
+  if (deleted > 0) {
+    history.push({ at: Date.now(), deleted, bytes, idle: idleDeleted })
+    history = history.slice(-20)
+  }
+  writeState(paths, { version: 1, seen: nextSeen, retry: nextRetry, pendingCleanup: nextPending, history }, logger)
 
   const idleDeleted = targets.filter((t) => !eligibleKeys.has(t.id) && deletedKeys.has(t.id)).length
   logger?.info?.(
@@ -710,6 +716,12 @@ export function apply(ctx, rawConfig) {
             }
             await editor.edit(entry, (current) => ({ ...(current || {}), ...patch }))
             sendJson(res, 200, { ok: true })
+            return
+          }
+          if (req.method === 'GET' && action === 'history') {
+            let history = []
+            try { history = readState(paths).history || [] } catch {}
+            sendJson(res, 200, { ok: true, history })
             return
           }
           if (req.method === 'GET' && action === 'stats') {
