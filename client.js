@@ -43,6 +43,29 @@ window.__ModuleLoader__.load({
       return String(text || '').split('\n').map((s) => s.trim()).filter(Boolean)
     }
 
+    const STYLE = `
+      .aac-panel input[type="checkbox"]{ width:36px; height:20px; appearance:none; border-radius:10px;
+        border:1px solid var(--dsh-border, rgba(127,127,127,.4)); background:transparent; position:relative;
+        cursor:pointer; transition: background .18s ease, border-color .18s ease; }
+      .aac-panel input[type="checkbox"]::after{ content:''; position:absolute; top:2px; left:2px; width:14px; height:14px;
+        border-radius:50%; background:var(--dsh-fg, #888); transition: transform .18s ease, background .18s ease; }
+      .aac-panel input[type="checkbox"]:checked{ background:var(--dsh-accent, #4c8dff); border-color:transparent; }
+      .aac-panel input[type="checkbox"]:checked::after{ transform: translateX(16px); background:#fff; }
+      .aac-panel input, .aac-panel textarea{ transition: border-color .15s ease, box-shadow .15s ease; }
+      .aac-panel input:focus, .aac-panel textarea:focus{ outline:none;
+        border-color:var(--dsh-accent, #4c8dff); box-shadow:0 0 0 3px color-mix(in srgb, var(--dsh-accent, #4c8dff) 22%, transparent); }
+      .aac-panel button{ transition: transform .08s ease, opacity .15s ease, background .15s ease; }
+      .aac-panel button:active{ transform: scale(.96); }
+      .aac-panel button:disabled{ opacity:.55; cursor:default; }
+      .aac-panel .aac-status{ animation: aac-fade .25s ease; }
+      .aac-panel .aac-step{ width:26px; height:28px; padding:0; line-height:1; border-radius:7px; cursor:pointer;
+        background:transparent; color:inherit; border:1px solid var(--dsh-border, rgba(127,127,127,.35));
+        transition: background .15s ease, transform .08s ease; }
+      .aac-panel .aac-step:hover{ background: color-mix(in srgb, var(--dsh-accent, #4c8dff) 14%, transparent); }
+      @keyframes aac-fade{ from{ opacity:0; transform: translateY(-3px); } to{ opacity:1; transform:none; } }
+      @media (prefers-reduced-motion: reduce){ .aac-panel *{ transition:none !important; animation:none !important; } }
+    `
+
     function SettingsSection() {
       const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '' })
       const [form, setForm] = React.useState(null)
@@ -109,16 +132,27 @@ window.__ModuleLoader__.load({
 
       const num = (key, label) => h('div', { style: C.row, key },
         h('span', { style: C.label }, label),
-        h('input', {
-          style: C.num, type: 'number', min: 0, value: form[key] ?? 0,
-          onChange: (e) => set(key, e.target.value === '' ? 0 : Number(e.target.value)),
-        }))
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+          h('button', {
+            className: 'aac-step', type: 'button',
+            onClick: () => set(key, Math.max(0, (Number(form[key]) || 0) - 1)),
+          }, '−'),
+          h('input', {
+            style: C.num, type: 'number', min: 0, value: form[key] ?? 0,
+            onChange: (e) => set(key, e.target.value === '' ? 0 : Number(e.target.value)),
+          }),
+          h('button', {
+            className: 'aac-step', type: 'button',
+            onClick: () => set(key, (Number(form[key]) || 0) + 1),
+          }, '+'),
+        ))
 
       const toggle = (key, label) => h('div', { style: C.row, key },
         h('span', { style: C.label }, label),
         h('input', { type: 'checkbox', checked: form[key] === true, onChange: (e) => set(key, e.target.checked) }))
 
-      return h('div', { style: { display: 'grid', gap: 16 } },
+      return h('div', { className: 'aac-panel', style: { display: 'grid', gap: 16 } },
+        h('style', null, STYLE),
         h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 12 } },
             h('div', { style: C.section }, '自动归档清理'),
@@ -141,7 +175,7 @@ window.__ModuleLoader__.load({
                   setStatus('已填入“总开关开 + dryRun”，点保存后生效')
                 },
               }, '只观察模式'),
-              status ? h('span', { style: status.startsWith('已') ? C.ok : C.bad }, status) : null),
+              status ? h('span', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null),
           )),
       )
     }
