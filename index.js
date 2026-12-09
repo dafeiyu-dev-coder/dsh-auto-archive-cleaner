@@ -388,7 +388,7 @@ function cleanup(logger, options, paths) {
   const idleDeleted = targets.filter((t) => !eligibleKeys.has(t.id) && deletedKeys.has(t.id)).length
   logger?.info?.(
     `auto-archive-cleaner: 归档 ${ids.length} 个（宽限 ${graceHours}h）`
-    + (idleEnabled ? ` + 闲置 ${idle.length} 个（${idleDays} 天）` : '，闲置关闭')
+    + (idleEnabled ? ` + 闲置命中 ${idleIds.length} 个（${idleDays} 天）` : '，闲置关闭')
     + `，删除 ${deleted} 个（${(bytes / 1048576).toFixed(1)}MB，其中闲置 ${idleDeleted} 个），`
     + `注册表${registry.changed ? '已清理' : '未改动(' + registry.reason + ')'}，缓存 ${cached} 个`,
   )
