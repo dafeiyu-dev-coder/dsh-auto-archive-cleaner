@@ -49,6 +49,7 @@ DSH 的「归档」只是把会话收进归档集合，磁盘上的会话记录�
     intervalMinutes: 10      # 检查间隔（分钟）
     startupDelaySeconds: 30  # 启动后多久先跑一次
     graceHours: 24           # 归档后保留多少小时才删
+    autoArchiveDays: 0       # >0 时把这么多天没动的会话先移进归档（不删）
     idleDays: 0              # 多久没动过就删（>0 才启用，默认关闭）
     idleIncludeActive: false # 是否启用闲置删除（默认关闭，只处理未归档会话）
     keepRecent: 0            # 最近 N 个会话不按闲置删（兜底，0=不保护）

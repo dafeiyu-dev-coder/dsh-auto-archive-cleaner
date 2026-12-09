@@ -13,6 +13,7 @@
         intervalMinutes: 10
         startupDelaySeconds: 30
         graceHours: 24
+        autoArchiveDays: 0     # >0 时把这么多天没动的会话先移进归档列表（不删）
         idleDays: 0
         idleIncludeActive: false
         keepRecent: 0

@@ -446,3 +446,31 @@ test('补清遗留条目后即时落盘，不会每轮重做', async () => {
     cleanup(home)
   }
 })
+
+test('自动归档把老会话移进归档列表但不删文件', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'aa1', 30)
+    writeRegistry(home, [])
+    await runOnce(home, { autoArchiveDays: 7, graceHours: 24 })
+    assert.equal(fs.existsSync(dir), true, '文件不应删除')
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, ['session-aa1'])
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('自动归档不碰白名单里的会话', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'aa2', 30)
+    writeRegistry(home, [])
+    await runOnce(home, { autoArchiveDays: 7, protect: { ids: ['aa2'] } })
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, [])
+    assert.equal(fs.existsSync(dir), true)
+  } finally {
+    cleanup(home)
+  }
+})

@@ -257,6 +257,34 @@ function cachedSnapshot(paths, ttlMs = 20_000) {
 }
 
 /** 手动删除指定会话（跳过规则，但保留隔离区与注册表清理）。 */
+/** 把会话加进归档集合（不删文件）。 */
+function addToRegistry(paths, ids) {
+  const idSet = new Set(ids.map(normalize))
+  if (idSet.size === 0) return { changed: false, added: 0 }
+  const { json, mtimeMs } = readRegistry(paths)
+  if (!json.global || typeof json.global !== 'object') json.global = {}
+  const archived = Array.isArray(json.global.archivedSessionIds) ? json.global.archivedSessionIds.slice() : []
+  const have = new Set(archived.map(normalize))
+  let added = 0
+  for (const id of idSet) {
+    if (have.has(id)) continue
+    archived.push('session-' + id)
+    have.add(id)
+    added += 1
+  }
+  if (added === 0) return { changed: false, added: 0 }
+  json.global.archivedSessionIds = archived
+  if (statSync(paths.registry).mtimeMs !== mtimeMs) return { changed: false, added: 0 }
+  const tmp = `${paths.registry}.tmp-${process.pid}`
+  writeFileSync(tmp, JSON.stringify(json))
+  if (statSync(paths.registry).mtimeMs !== mtimeMs) {
+    try { rmSync(tmp, { force: true }) } catch {}
+    return { changed: false, added: 0 }
+  }
+  renameSync(tmp, paths.registry)
+  return { changed: true, added }
+}
+
 function manualDelete(paths, ids, options, logger) {
   const dirs = scanSessions(paths)
   const deletedIds = []
@@ -488,7 +516,7 @@ function purgeTrash(paths, keepDays, logger) {
 }
 
 function cleanup(logger, options, paths) {
-  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB } = options
+  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB, autoArchiveDays } = options
   if (!existsSync(paths.registry)) {
     logger?.info?.(`auto-archive-cleaner: 本机没有 ${paths.registry}，跳过`)
     return
@@ -616,6 +644,34 @@ function cleanup(logger, options, paths) {
         quotaTargets.push({ id: c.id, label: '容量上限' })
         freed += c.size
       }
+    }
+  }
+
+  // 自动归档：太久没动的会话先移进归档列表，让侧栏清爽；文件保留，之后按宽限期处理
+  if (autoArchiveDays > 0) {
+    const idleMs = autoArchiveDays * 86_400_000
+    const archivedKeys = new Set(ids.map(normalize))
+    let toArchive = []
+    for (const [id, dir] of dirs) {
+      if (archivedKeys.has(id)) continue
+      const mtime = sessionLogMtime(dir)
+      if (!mtime || mtime > now) continue
+      if (now - mtime < idleMs) continue
+      toArchive.push(id)
+    }
+    if (protect) {
+      toArchive = filterProtected(toArchive.map((id) => ({ id, label: '自动归档' })), protect, workspaceIndex).map((x) => x.id)
+    }
+    const keep = keepRecent > 0 ? toArchive.sort((a, b) => (sessionLogMtime(dirs.get(b)) || 0) - (sessionLogMtime(dirs.get(a)) || 0)).slice(keepRecent) : toArchive
+    if (keep.length > 0 && !dryRun) {
+      try {
+        const result = addToRegistry(paths, keep)
+        if (result.added > 0) logger?.info?.(`auto-archive-cleaner: 自动归档 ${result.added} 个超过 ${autoArchiveDays} 天没动的会话`)
+      } catch (error) {
+        logger?.warn?.(`auto-archive-cleaner: 自动归档失败：${error?.message ?? error}`)
+      }
+    } else if (keep.length > 0 && dryRun) {
+      logger?.info?.(`auto-archive-cleaner: [dryRun] 将自动归档 ${keep.length} 个会话`)
     }
   }
 
@@ -788,6 +844,7 @@ export function apply(ctx, rawConfig) {
   }
   const graceHours = Number.isFinite(config.graceHours) && config.graceHours >= 0 ? config.graceHours : 24
   const idleDays = Number.isFinite(config.idleDays) && config.idleDays > 0 ? config.idleDays : 0
+  const autoArchiveDays = Number.isFinite(config.autoArchiveDays) && config.autoArchiveDays > 0 ? Math.floor(config.autoArchiveDays) : 0
   const idleIncludeActive = config.idleIncludeActive === true
   const keepRecent = Number.isFinite(config.keepRecent) && config.keepRecent > 0 ? Math.floor(config.keepRecent) : 0
   const protect = config.protect && typeof config.protect === 'object' ? config.protect : null
@@ -820,6 +877,7 @@ export function apply(ctx, rawConfig) {
     startupDelaySeconds,
     graceHours,
     idleDays,
+    autoArchiveDays,
     idleIncludeActive,
     keepRecent,
     trashDays,
@@ -1037,7 +1095,7 @@ export function apply(ctx, rawConfig) {
     try {
       release = acquireLock(paths, logger)
       if (!release) return
-      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB }, paths)
+      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB, autoArchiveDays }, paths)
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     } finally {
