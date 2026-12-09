@@ -166,18 +166,13 @@ function removeFromRegistry(paths, ids) {
   return { changed: true, removedIds, removedRefs }
 }
 
-/** 目录全量大小（含附件、资产等子目录）。 */
+/** 会话目录顶层文件的总大小；只做一层 stat，避免大附件目录把主线程卡住。 */
 function dirSize(root) {
   let total = 0
-  const stack = [root]
   try {
-    while (stack.length > 0) {
-      const cur = stack.pop()
-      for (const entry of readdirSync(cur, { withFileTypes: true })) {
-        const full = join(cur, entry.name)
-        if (entry.isDirectory()) { stack.push(full); continue }
-        try { total += statSync(full).size } catch {}
-      }
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      try { total += statSync(join(root, entry.name)).size } catch {}
     }
   } catch {}
   return total
