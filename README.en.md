@@ -1,8 +1,12 @@
-﻿# dsh-auto-archive-cleaner
+# dsh-auto-archive-cleaner
 
 > Automatically and permanently delete archived DSH sessions after a grace period: session directory, archive registry and projection cache, all in one pass.
 
 DSH's "archive" only moves a session into the archived set; the session data stays on disk and keeps growing. This plugin checks the archived set on a timer and removes what has been archived long enough.
+
+## Settings panel
+
+After installing, a "Auto archive cleaner" section appears in DSH Settings with checkboxes and number fields for the master switch, dryRun, grace period, idle days, whitelist, trash retention, per-run cap and keepRecent. Saving reloads the plugin; no YAML editing needed.
 
 ## What it does
 

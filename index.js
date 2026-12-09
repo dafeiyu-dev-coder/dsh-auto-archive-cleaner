@@ -1,4 +1,4 @@
-﻿/**
+/**
  * dsh-auto-archive-cleaner
  *
  * 定时清理 DSH 会话：按「归档宽限期」和(可选的)「闲置天数」两条规则，
@@ -23,6 +23,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 export const name = 'auto-archive-cleaner'
+export const inject = ['webServer']
 
 /** 每台机器的 DSH 数据目录可能不同，按优先级探测。 */
 function resolveHome() {
@@ -561,6 +562,64 @@ export function apply(ctx, rawConfig) {
     `auto-archive-cleaner: 数据目录 ${paths.home}，归档宽限 ${graceHours}h，`
     + `闲置删除 ${idleEnabled ? `${idleDays} 天（仅未归档）` : '关闭'}`,
   )
+
+  // ---------- 设置面板用的本地 JSON API ----------
+  const effectiveConfig = {
+    enabled: true,
+    intervalMinutes,
+    startupDelaySeconds,
+    graceHours,
+    idleDays,
+    idleIncludeActive,
+    keepRecent,
+    trashDays,
+    maxDeletesPerRun,
+    dryRun,
+    protect: protect && typeof protect === 'object'
+      ? { ids: Array.isArray(protect.ids) ? protect.ids : [], workspaces: Array.isArray(protect.workspaces) ? protect.workspaces : [] }
+      : { ids: [], workspaces: [] },
+  }
+  const sendJson = (res, status, payload) => {
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(JSON.stringify(payload))
+  }
+  const readBody = async (req) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const raw = Buffer.concat(chunks).toString('utf8')
+    return raw ? JSON.parse(raw) : {}
+  }
+  let webServer
+  try { webServer = ctx?.webServer ?? (typeof ctx?.get === 'function' ? ctx.get('webServer') : undefined) } catch { webServer = undefined }
+  if (webServer && typeof webServer.register === 'function') {
+    ctx.effect(() => {
+      const handler = async (req, res) => {
+        try {
+          const action = String(req.url ?? '').split('?')[0].replace(/\/+$/, '').split('/').pop()
+          if (req.method === 'GET' && action === 'state') {
+            sendJson(res, 200, { ok: true, config: effectiveConfig, home: paths.home })
+            return
+          }
+          if (req.method === 'POST' && action === 'config') {
+            const patch = await readBody(req)
+            const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined
+            const entry = ctx?.fiber?.entry
+            if (!editor || entry === undefined) {
+              sendJson(res, 400, { ok: false, error: '当前 profile 不支持从界面保存配置，请改插件配置文件' })
+              return
+            }
+            await editor.edit(entry, (current) => ({ ...(current || {}), ...patch }))
+            sendJson(res, 200, { ok: true })
+            return
+          }
+          sendJson(res, 404, { ok: false, error: 'unknown endpoint' })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
+        }
+      }
+      return webServer.register({ kind: 'prefix', path: '/auto-archive-cleaner', handler })
+    }, 'auto-archive-cleaner: settings api')
+  }
 
   let disposed = false
   let timer

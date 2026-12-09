@@ -1,0 +1,158 @@
+/**
+ * dsh-auto-archive-cleaner 的设置面板（浏览器侧）。
+ * 在「设置」里加一节，读 / 写宿主的插件配置。
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-auto-archive-cleaner',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const API = '/auto-archive-cleaner/api'
+
+    const C = {
+      card: { border: '1px solid var(--dsh-border, rgba(127,127,127,.25))', borderRadius: 10, padding: 16, display: 'grid', gap: 14 },
+      row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+      label: { fontWeight: 500 },
+      hint: { fontSize: 12, opacity: 0.65, lineHeight: 1.5 },
+      num: { width: 110, padding: '6px 8px', borderRadius: 8, border: '1px solid var(--dsh-border, rgba(127,127,127,.35))', background: 'transparent', color: 'inherit' },
+      area: { width: '100%', minHeight: 60, padding: 8, borderRadius: 8, border: '1px solid var(--dsh-border, rgba(127,127,127,.35))', background: 'transparent', color: 'inherit', fontFamily: 'inherit' },
+      btn: { padding: '7px 14px', borderRadius: 8, border: 'none', cursor: 'pointer', background: 'var(--dsh-accent, #4c8dff)', color: '#fff' },
+      btnGhost: { padding: '7px 14px', borderRadius: 8, cursor: 'pointer', background: 'transparent', color: 'inherit', border: '1px solid var(--dsh-border, rgba(127,127,127,.35))' },
+      ok: { color: '#2e9e5b', fontSize: 13 },
+      bad: { color: '#d9534f', fontSize: 13 },
+      section: { fontWeight: 600, marginTop: 4 },
+    }
+
+    const NUMBERS = [
+      ['intervalMinutes', '检查间隔（分钟）'],
+      ['startupDelaySeconds', '启动后延迟（秒）'],
+      ['graceHours', '归档宽限期（小时）'],
+      ['maxDeletesPerRun', '单轮最多删（0=只观察）'],
+      ['idleDays', '闲置天数（0=关闭）'],
+      ['keepRecent', '最近 N 个不按闲置删'],
+      ['trashDays', '隔离区保留天数（0=直接删）'],
+    ]
+
+    const SWITCHES = [
+      ['enabled', '总开关'],
+      ['dryRun', 'dryRun（只看不删）'],
+      ['idleIncludeActive', '允许删除未归档的闲置会话'],
+    ]
+
+    function lineToArray(text) {
+      return String(text || '').split('\n').map((s) => s.trim()).filter(Boolean)
+    }
+
+    function SettingsSection() {
+      const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '' })
+      const [form, setForm] = React.useState(null)
+      const [status, setStatus] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+
+      React.useEffect(() => {
+        let alive = true
+        fetch(`${API}/state`, { credentials: 'same-origin' })
+          .then((r) => r.json())
+          .then((j) => {
+            if (!alive) return
+            if (j && j.ok) {
+              setState({ loading: false, config: j.config, home: j.home || '', error: '' })
+              setForm({
+                ...j.config,
+                protectIds: (j.config.protect && j.config.protect.ids ? j.config.protect.ids : []).join('\n'),
+                protectWorkspaces: (j.config.protect && j.config.protect.workspaces ? j.config.protect.workspaces : []).join('\n'),
+              })
+            } else {
+              setState({ loading: false, config: null, home: '', error: (j && j.error) || '读取失败' })
+            }
+          })
+          .catch((e) => alive && setState({ loading: false, config: null, home: '', error: String(e && e.message || e) }))
+        return () => { alive = false }
+      }, [])
+
+      if (state.loading) return h('div', { style: C.card }, h('div', null, '正在读取配置…'))
+      if (state.error) return h('div', { style: C.card }, h('div', { style: C.bad }, `读取失败：${state.error}`))
+      if (!form) return null
+
+      const set = (key, value) => setForm((prev) => ({ ...prev, [key]: value }))
+
+      const save = () => {
+        setBusy(true)
+        setStatus('')
+        const patch = {
+          enabled: form.enabled === true,
+          dryRun: form.dryRun === true,
+          idleIncludeActive: form.idleIncludeActive === true,
+          protect: {
+            ids: lineToArray(form.protectIds),
+            workspaces: lineToArray(form.protectWorkspaces),
+          },
+        }
+        for (const [key] of NUMBERS) {
+          const n = Number(form[key])
+          patch[key] = Number.isFinite(n) ? n : 0
+        }
+        fetch(`${API}/config`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(patch),
+        })
+          .then((r) => r.json())
+          .then((j) => {
+            setBusy(false)
+            if (j && j.ok) setStatus('已保存，插件会重新加载生效')
+            else setStatus(`保存失败：${(j && j.error) || '未知错误'}`)
+          })
+          .catch((e) => { setBusy(false); setStatus(`保存失败：${String(e && e.message || e)}`) })
+      }
+
+      const num = (key, label) => h('div', { style: C.row, key },
+        h('span', { style: C.label }, label),
+        h('input', {
+          style: C.num, type: 'number', min: 0, value: form[key] ?? 0,
+          onChange: (e) => set(key, e.target.value === '' ? 0 : Number(e.target.value)),
+        }))
+
+      const toggle = (key, label) => h('div', { style: C.row, key },
+        h('span', { style: C.label }, label),
+        h('input', { type: 'checkbox', checked: form[key] === true, onChange: (e) => set(key, e.target.checked) }))
+
+      return h('div', { style: { display: 'grid', gap: 16 } },
+        h('div', { style: C.card },
+          h('div', { style: { display: 'grid', gap: 12 } },
+            h('div', { style: C.section }, '自动归档清理'),
+            h('div', { style: C.hint }, `数据目录：${state.home || '(未知)'}`),
+            ...SWITCHES.map(([k, label]) => toggle(k, label)),
+            h('div', { style: C.hint }, '「允许删除未归档的闲置会话」打开后，闲置规则才会真正删非归档会话；关闭时闲置删除不生效。'),
+            ...NUMBERS.map(([k, label]) => num(k, label)),
+            h('div', { style: { display: 'grid', gap: 6 } },
+              h('span', { style: C.label }, '白名单 · 会话 ID（正则，一行一个）'),
+              h('textarea', { style: C.area, value: form.protectIds, onChange: (e) => set('protectIds', e.target.value) })),
+            h('div', { style: { display: 'grid', gap: 6 } },
+              h('span', { style: C.label }, '白名单 · 工作区路径或标题（一行一个）'),
+              h('textarea', { style: C.area, value: form.protectWorkspaces, onChange: (e) => set('protectWorkspaces', e.target.value) })),
+            h('div', { style: { display: 'flex', gap: 10, alignItems: 'center' } },
+              h('button', { style: C.btn, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
+              h('button', {
+                style: C.btnGhost, disabled: busy,
+                onClick: () => {
+                  set('enabled', true); set('dryRun', true)
+                  setStatus('已填入“总开关开 + dryRun”，点保存后生效')
+                },
+              }, '只观察模式'),
+              status ? h('span', { style: status.startsWith('已') ? C.ok : C.bad }, status) : null),
+          )),
+      )
+    }
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section', id: 'auto-archive-cleaner', order: 460, label: '自动归档清理',
+        }, SettingsSection))
+      },
+    }
+  },
+})

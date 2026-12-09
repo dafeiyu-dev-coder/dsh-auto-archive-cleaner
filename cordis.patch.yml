@@ -1,4 +1,4 @@
-﻿# dsh-auto-archive-cleaner bundle patch
+# dsh-auto-archive-cleaner bundle patch
 #
 # 一行 host 插件：定时检查工作区注册表里的「已归档会话」集合，
 # 过了宽限期就删会话目录、清归档注册表、清投影缓存、收走空分组。
