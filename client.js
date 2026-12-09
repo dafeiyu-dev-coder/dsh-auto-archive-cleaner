@@ -87,6 +87,8 @@ window.__ModuleLoader__.load({
         border:1px solid var(--dsh-border, rgba(127,127,127,.4)); background:transparent; position:relative;
         cursor:pointer; transition: background .18s ease, border-color .18s ease; }
       .aac-panel input.aac-switch:not(:checked){ background: transparent !important; border-color: var(--dsh-border, rgba(127,127,127,.4)) !important; }
+      .aac-panel input.aac-switch:focus{ box-shadow:none !important; }
+      .aac-panel input.aac-switch:focus-visible{ box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsh-accent, #4c8dff) 28%, transparent) !important; }
       .aac-panel input.aac-switch:not(:checked)::after{ background: var(--dsh-fg, #888) !important; transform: translateX(0) !important; }
       .aac-panel input[type="checkbox"]::after{ content:''; position:absolute; top:2px; left:2px; width:14px; height:14px;
         border-radius:50%; background:var(--dsh-fg, #888); transition: transform .18s ease, background .18s ease; }
