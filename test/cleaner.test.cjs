@@ -333,3 +333,75 @@ test('keepRecent 保护最近的会话', async () => {
   }
 })
 
+test('跨进程锁生效时跳过本轮', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'lk1')
+    writeRegistry(home, ['session-lk1'])
+    writeState(home, { lk1: Date.now() - 3_600_000 })
+    fs.mkdirSync(path.join(home, 'auto-archive-cleaner'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'auto-archive-cleaner', 'run.lock'), JSON.stringify({ pid: process.pid, at: Date.now() }))
+    const logs = await runOnce(home, { graceHours: 0 })
+    assert.equal(fs.existsSync(dir), true, '有锁时不应删除')
+    assert.ok(logs.some((l) => l.includes('跳过')), '应说明原因')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('未来时间戳按现在处理', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'fut1')
+    writeRegistry(home, ['session-fut1'])
+    writeState(home, { fut1: Date.now() + 30 * 86_400_000 })
+    await runOnce(home, { graceHours: 24 })
+    assert.equal(fs.existsSync(dir), true, '未来时间戳不应立刻删除')
+    const st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.ok(Number(st.seen.fut1) <= Date.now() + 1000, '时间戳应被钳到现在')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('白名单命中永不删除', async () => {
+  const home = makeHome()
+  try {
+    const keep = addSession(home, '--w--', 'keep1')
+    const drop = addSession(home, '--w--', 'drop1')
+    writeRegistry(home, ['session-keep1', 'session-drop1'])
+    writeState(home, { keep1: Date.now() - 3_600_000, drop1: Date.now() - 3_600_000 })
+    await runOnce(home, { graceHours: 0, protect: { ids: ['keep'] } })
+    assert.equal(fs.existsSync(keep), true)
+    assert.equal(fs.existsSync(drop), false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('恢复会话会重新挂回工作区', async () => {
+  const home = makeHome()
+  try {
+    const wsDir = '--D-~63D2~4EF6--'
+    const dir = path.join(home, 'sessions', wsDir, 'session-rs1')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'session.v4.jsonl.zstd'), Buffer.alloc(64))
+    fs.mkdirSync(path.join(home, 'storages'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'storages', 'workspace.json'), JSON.stringify({
+      unit: { name: 'workspace', version: 2 },
+      global: { archivedSessionIds: [] },
+      tables: { workspaces: { r1: { path: 'D:\\插件', title: '插件', sessionIds: [] } } },
+    }))
+    const mod = await loadPlugin()
+    const { moveToTrash, restoreFromTrash, encodeWorkspaceDir } = mod.__test
+    assert.equal(encodeWorkspaceDir('D:\\插件'), wsDir)
+    const trash = path.join(home, 'auto-archive-cleaner', 'trash')
+    const target = moveToTrash(dir, trash, 'rs1', {})
+    const res = restoreFromTrash({ sessions: path.join(home, 'sessions'), trash, registry: path.join(home, 'storages', 'workspace.json') }, path.basename(target))
+    assert.equal(res.ok, true)
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.tables.workspaces.r1.sessionIds, ['session-rs1'])
+  } finally {
+    cleanup(home)
+  }
+})
