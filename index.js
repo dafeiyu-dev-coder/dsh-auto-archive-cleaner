@@ -1,4 +1,4 @@
-﻿/**
+/**
  * dsh-auto-archive-cleaner
  *
  * 定时清理 DSH 会话：按「归档宽限期」和(可选的)「闲置天数」两条规则，
@@ -301,6 +301,7 @@ function cleanup(logger, options, paths) {
   const deletedIds = []
   const emptiedParents = new Set()
   let retryAfter = 0
+  const failed = []
   for (const target of batch) {
     const dir = dirs.get(target.id)
     if (dryRun) {
@@ -312,7 +313,7 @@ function cleanup(logger, options, paths) {
     if (!findSessionLog(dir)) {
       retryAfter += 1
       retryMap[target.id] = now + 30 * 60_000
-      logger?.warn?.(`auto-archive-cleaner: ${target.id} 目录存在但没有会话日志，跳过并退避 30 分钟（${dir}）`)
+      failed.push({ id: target.id, reason: '目录存在但没有会话日志' })
       continue
     }
     try {
@@ -326,8 +327,15 @@ function cleanup(logger, options, paths) {
     } catch (error) {
       retryAfter += 1
       retryMap[target.id] = now + 30 * 60_000
-      logger?.warn?.(`auto-archive-cleaner: 删除 ${target.id} 失败，30 分钟后再试：${error?.message ?? error}`)
+      failed.push({ id: target.id, reason: String(error?.message ?? error) })
     }
+  }
+
+  if (failed.length > 0) {
+    const sample = failed.slice(0, 5).map((f) => f.id).join(', ')
+    logger?.warn?.(
+      `auto-archive-cleaner: ${failed.length} 个删除失败，30 分钟后再试（示例 ${sample}${failed.length > 5 ? ' …' : ''}），原因：${failed[0].reason}`,
+    )
   }
 
   if (dryRun) return
