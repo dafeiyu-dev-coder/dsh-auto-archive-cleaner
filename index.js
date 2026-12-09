@@ -243,6 +243,14 @@ function manualDelete(paths, ids, options, logger) {
     try { rmSync(join(paths.projcache, `${normalize(id)}.json`), { force: true }) } catch {}
   }
   pruneEmptyWorkspaceDirs(paths, logger, emptied)
+  if (deleted > 0) {
+    try {
+      const st = readState(paths)
+      const history = Array.isArray(st.history) ? st.history.slice() : []
+      history.push({ at: Date.now(), deleted, bytes, idle: 0, manual: true })
+      writeState(paths, { ...st, history: history.slice(-20) }, logger)
+    } catch {}
+  }
   return { deleted, bytes, registry }
 }
 
@@ -321,7 +329,8 @@ function filterProtected(targets, protect, workspaceIndex) {
 function moveToTrash(dir, trashRoot, id, logger) {
   mkdirSync(trashRoot, { recursive: true })
   const ws = dirname(dir).split(/[\\/]/).pop()
-  const target = join(trashRoot, `${Date.now()}__${ws}__${id}`)
+  const enc = 'h' + Buffer.from(ws || 'unknown', 'utf8').toString('hex')
+  const target = join(trashRoot, `${Date.now()}__${enc}__${id}`)
   try {
     renameSync(dir, target)
     return target
@@ -341,7 +350,13 @@ function moveToTrash(dir, trashRoot, id, logger) {
 function parseTrashName(name) {
   const parts = String(name).split('__')
   if (parts.length < 3) return null
-  return { at: Number(parts[0]), workspace: parts[1], id: parts.slice(2).join('__') }
+  let workspace = parts[1]
+  if (/^h[0-9a-f]*$/i.test(workspace)) {
+    try { workspace = Buffer.from(workspace.slice(1), 'hex').toString('utf8') } catch {}
+  } else {
+    try { workspace = decodeURIComponent(workspace) } catch {}
+  }
+  return { at: Number(parts[0]), workspace, id: parts.slice(2).join('__') }
 }
 
 /** 把隔离区条目挪回原工作区；目标已存在则拒绝。 */
@@ -482,11 +497,13 @@ function cleanup(logger, options, paths) {
       if (overTotal) needBytes = Math.max(needBytes, totalBytes - maxTotalMB * 1048576)
       if (lowFree) needBytes = Math.max(needBytes, minFreeGB * 1024 ** 3 - freeBytes)
       const archivedAll = new Set(ids.map(normalize))
-      const candidates = [...dirs.entries()]
+      let candidates = [...dirs.entries()]
         .filter(([id]) => !archivedAll.has(id))
         .map(([id]) => ({ id, size: sizes.get(id) || 0, mtime: sessionLogMtime(dirs.get(id)) || 0 }))
         .filter((c) => c.size > 0)
-        .sort((a, b) => a.mtime - b.mtime)
+        .sort((a, b) => b.mtime - a.mtime)
+      if (keepRecent > 0) candidates = candidates.slice(keepRecent)
+      candidates.sort((a, b) => a.mtime - b.mtime)
       let freed = 0
       for (const c of candidates) {
         if (freed >= needBytes) break
@@ -715,6 +732,13 @@ export function apply(ctx, rawConfig) {
       const handler = async (req, res) => {
         try {
           const action = String(req.url ?? '').split('?')[0].replace(/\/+$/, '').split('/').pop()
+          if (req.method === 'POST') {
+            const type = String(req.headers['content-type'] || '')
+            if (!type.includes('application/json')) {
+              sendJson(res, 415, { ok: false, error: 'content-type 必须是 application/json' })
+              return
+            }
+          }
           if (req.method === 'GET' && action === 'state') {
             sendJson(res, 200, { ok: true, config: effectiveConfig, home: paths.home })
             return

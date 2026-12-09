@@ -213,7 +213,11 @@ window.__ModuleLoader__.load({
       const act = (action) => {
         setBusy(true)
         setStatus('')
-        fetch(`${API}/${action}`, { method: 'POST', credentials: 'same-origin' })
+        fetch(`${API}/${action}`, {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        })
           .then((r) => r.json())
           .then((j) => {
             setBusy(false)
