@@ -14,3 +14,6 @@
         startupDelaySeconds: 30
         graceHours: 24
         dryRun: false
+        # 多台机器：DSH 数据目录不同时用这两个键覆盖（缺省自动探测 DSH_HOME / DSH_PROFILE_DIR / ~/.dsh）
+        # home: D:/somewhere/.dsh
+        # sessionsRoot: D:/somewhere/.dsh/sessions

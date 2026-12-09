@@ -24,11 +24,23 @@ import { dirname, join } from 'node:path'
 
 export const name = 'auto-archive-cleaner'
 
-const HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
-const REGISTRY = join(HOME, 'storages', 'workspace.json')
-const SESSIONS = join(HOME, 'sessions')
-const PROJCACHE = join(HOME, 'storages', 'session_projcache', 'sessions')
-const STATE_FILE = join(HOME, 'auto-archive-cleaner', 'state.json')
+/** 每台机器的 DSH 数据目录可能不同，按优先级探测。 */
+function resolveHome() {
+  const envHome = process.env.DSH_HOME
+  if (typeof envHome === 'string' && envHome.trim() !== '') return envHome.trim()
+  const profileDir = process.env.DSH_PROFILE_DIR
+  if (typeof profileDir === 'string' && profileDir.trim() !== '') {
+    // <home>/profiles/<name> → 去掉两级
+    return dirname(dirname(profileDir.trim()))
+  }
+  return join(homedir(), '.dsh')
+}
+
+let HOME = resolveHome()
+let REGISTRY = join(HOME, 'storages', 'workspace.json')
+let SESSIONS = join(HOME, 'sessions')
+let PROJCACHE = join(HOME, 'storages', 'session_projcache', 'sessions')
+let STATE_FILE = join(HOME, 'auto-archive-cleaner', 'state.json')
 
 const normalize = (id) => String(id).replace(/^session-/, '')
 
@@ -127,6 +139,10 @@ function pruneEmptyWorkspaceDirs(logger) {
 
 function cleanup(logger, options) {
   const { graceHours, dryRun } = options
+  if (!existsSync(REGISTRY)) {
+    logger?.info?.(`auto-archive-cleaner: 本机没有 ${REGISTRY}，跳过`)
+    return
+  }
   let ids = []
   try {
     const { json } = readRegistry()
@@ -234,6 +250,19 @@ export function apply(ctx, rawConfig) {
   const graceHours = Number.isFinite(config.graceHours) && config.graceHours >= 0 ? config.graceHours : 24
   const dryRun = config.dryRun === true
   const logger = ctx?.logger ?? console
+
+  // 多台机器可能把 DSH 数据放在不同位置：允许配置里显式指定。
+  if (typeof config.home === 'string' && config.home.trim() !== '') {
+    HOME = config.home.trim()
+    REGISTRY = join(HOME, 'storages', 'workspace.json')
+    SESSIONS = join(HOME, 'sessions')
+    PROJCACHE = join(HOME, 'storages', 'session_projcache', 'sessions')
+    STATE_FILE = join(HOME, 'auto-archive-cleaner', 'state.json')
+  }
+  if (typeof config.sessionsRoot === 'string' && config.sessionsRoot.trim() !== '') {
+    SESSIONS = config.sessionsRoot.trim()
+  }
+  logger?.info?.(`auto-archive-cleaner: 数据目录 ${HOME}`)
 
   let disposed = false
   let timer

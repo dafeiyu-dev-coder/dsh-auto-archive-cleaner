@@ -36,7 +36,12 @@ DSH 的「归档」只是把会话收进归档集合，磁盘上的会话记录�
     startupDelaySeconds: 30  # 启动后多久先跑一次
     graceHours: 24           # 归档后保留多少小时才删
     dryRun: false            # true = 只记日志不删除
+    # 多台电脑：DSH 数据目录不一样时显式指定，缺省自动探测
+    # home: D:/somewhere/.dsh
+    # sessionsRoot: D:/somewhere/.dsh/sessions
 ```
+
+数据目录的探测顺序是 `DSH_HOME` 环境变量 → `DSH_PROFILE_DIR` 的上一级 → `~/.dsh`。宿主机没有 `storages/workspace.json` 时插件只记一行日志并跳过，不会报错。
 
 ## 安装
 

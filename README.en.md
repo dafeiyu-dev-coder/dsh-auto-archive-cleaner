@@ -36,7 +36,12 @@ Override by id in the profile's `cordis.patch.yml`:
     startupDelaySeconds: 30
     graceHours: 24
     dryRun: false
+    # Multi-machine: point at this host's DSH data dir explicitly, or let it autodetect
+    # home: D:/somewhere/.dsh
+    # sessionsRoot: D:/somewhere/.dsh/sessions
 ```
+
+The data directory is resolved as `DSH_HOME` → the parent of `DSH_PROFILE_DIR` → `~/.dsh`. When the host has no `storages/workspace.json`, the plugin logs one line and skips instead of failing.
 
 ## Install
 
