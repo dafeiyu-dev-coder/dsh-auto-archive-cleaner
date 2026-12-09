@@ -66,6 +66,9 @@ window.__ModuleLoader__.load({
         border-radius:50%; background:var(--dsh-fg, #888); transition: transform .18s ease, background .18s ease; }
       .aac-panel input[type="checkbox"]:checked{ background:var(--dsh-accent, #4c8dff); border-color:transparent; }
       .aac-panel input[type="checkbox"]:checked::after{ transform: translateX(16px); background:#fff; }
+      .aac-panel .aac-row{ transition: background .18s ease, transform .18s ease, box-shadow .18s ease; border-radius:8px; padding:4px 8px; margin:0 -8px; }
+      .aac-panel .aac-row:hover{ background: color-mix(in srgb, var(--dsh-accent, #4c8dff) 9%, transparent); transform: translateX(3px); box-shadow: inset 2px 0 0 var(--dsh-accent, #4c8dff); }
+      .aac-panel .aac-row:active{ transform: translateX(3px) scale(.995); }
       .aac-panel input, .aac-panel textarea{ transition: border-color .15s ease, box-shadow .15s ease, background .15s ease; }
       .aac-panel input[type="number"]{ text-align:center; font-variant-numeric: tabular-nums; padding-left:6px; padding-right:6px; }
       .aac-panel input[type="number"]::-webkit-outer-spin-button,
@@ -241,7 +244,7 @@ window.__ModuleLoader__.load({
           .catch((e) => { setBusy(false); setStatus(`失败：${String(e && e.message || e)}`) })
       }
 
-      const num = (key, label) => h('div', { style: C.row, key },
+      const num = (key, label) => h('div', { className: 'aac-row', style: C.row, key },
         h('span', { style: C.label }, label),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
           h('button', {
@@ -258,7 +261,7 @@ window.__ModuleLoader__.load({
           }, '+'),
         ))
 
-      const toggle = (key, label) => h('div', { style: C.row, key },
+      const toggle = (key, label) => h('div', { className: 'aac-row', style: C.row, key },
         h('span', { style: C.label }, label),
         h('input', { type: 'checkbox', checked: form[key] === true, onChange: (e) => set(key, e.target.checked) }))
 
@@ -304,7 +307,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'grid', gap: 8 } },
             h('div', { style: C.section }, '手动清理（最旧的在前）'),
             h('div', { style: C.hint }, '勾选后点「删除所选」，会走隔离区和注册表清理；白名单不参与手动删除。'),
-            ...cands.slice(0, 20).map((c) => h('label', { style: { ...C.row, justifyContent: 'flex-start', gap: 8, cursor: 'pointer' }, key: c.id },
+            ...cands.slice(0, 20).map((c) => h('label', { className: 'aac-row', style: { ...C.row, justifyContent: 'flex-start', gap: 8, cursor: 'pointer' }, key: c.id },
               h('input', { type: 'checkbox', checked: picked[c.id] === true, onChange: (e) => setPicked((prev) => ({ ...prev, [c.id]: e.target.checked })) }),
               h('span', { style: { fontSize: 13 } }, `${c.id} · ${c.workspace} · ${c.ageDays} 天没动 · ${fmtSize(c.size)}${c.archived ? ' · 已归档' : ''}`))),
             h('div', { style: { display: 'flex', gap: 10 } },
@@ -327,7 +330,7 @@ window.__ModuleLoader__.load({
             h('div', { style: C.section }, '隔离区'),
             trash.length === 0
               ? h('div', { style: C.hint }, '隔离区是空的。把「隔离区保留天数」设成大于 0，删除的会话会先放这里，过期才真删。')
-              : trash.slice(0, 20).map((item) => h('div', { style: C.row, key: item.name },
+              : trash.slice(0, 20).map((item) => h('div', { className: 'aac-row', style: C.row, key: item.name },
                   h('span', { style: { fontSize: 13 } },
                     `${item.id} · ${item.workspace} · ${item.ageDays} 天前 · ${fmtSize(item.size)}`),
                   h('button', { style: C.btnGhost, disabled: busy, onClick: () => restore(item.name) }, '恢复'))))),
