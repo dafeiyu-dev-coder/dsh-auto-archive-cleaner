@@ -143,7 +143,7 @@ window.__ModuleLoader__.load({
           .then((j) => {
             setBusy(false)
             setStatus(j && j.ok ? '已恢复' : `恢复失败：${(j && j.error) || '未知错误'}`)
-            loadTrash()
+            loadTrash(); loadStats(); loadCands(); loadHistory()
         loadStats()
         loadHistory()
         loadCands()
@@ -221,7 +221,7 @@ window.__ModuleLoader__.load({
           .then((r) => r.json())
           .then((j) => {
             setBusy(false)
-            if (j && j.ok) { setLogs(j.logs || []); setStatus(action === 'preview' ? '预览完成（没有删除）' : '清理完成') }
+            if (j && j.ok) { setLogs(j.logs || []); setStatus(action === 'preview' ? '预览完成（没有删除）' : '清理完成'); loadStats(); loadTrash(); loadCands(); loadHistory() }
             else setStatus(`失败：${(j && j.error) || '未知错误'}`)
           })
           .catch((e) => { setBusy(false); setStatus(`失败：${String(e && e.message || e)}`) })
