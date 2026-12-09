@@ -27,7 +27,13 @@ window.__ModuleLoader__.load({
       num: { width: 110, padding: '6px 8px', borderRadius: 8, border: '1px solid var(--dsh-border, rgba(127,127,127,.35))', background: 'transparent', color: 'inherit' },
       area: { width: '100%', minHeight: 60, padding: 8, borderRadius: 8, border: '1px solid var(--dsh-border, rgba(127,127,127,.35))', background: 'transparent', color: 'inherit', fontFamily: 'inherit' },
       btn: { padding: '7px 14px', borderRadius: 8, border: 'none', cursor: 'pointer', background: 'var(--dsh-accent, #4c8dff)', color: '#fff', whiteSpace: 'nowrap', flexShrink: 0 },
-      btnDanger: { padding: '7px 14px', borderRadius: 8, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
+      btnSecondary: { padding: '7px 14px', borderRadius: 8, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
+      background: 'color-mix(in srgb, var(--dsh-accent, #4c8dff) 14%, transparent)', color: 'var(--dsh-accent, #4c8dff)',
+      border: '1px solid color-mix(in srgb, var(--dsh-accent, #4c8dff) 40%, transparent)' },
+    btnInfo: { padding: '7px 14px', borderRadius: 8, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
+      background: 'color-mix(in srgb, #2e9e5b 14%, transparent)', color: '#2e9e5b',
+      border: '1px solid color-mix(in srgb, #2e9e5b 40%, transparent)' },
+    btnDanger: { padding: '7px 14px', borderRadius: 8, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
       background: 'color-mix(in srgb, #d9534f 16%, transparent)', color: '#d9534f',
       border: '1px solid color-mix(in srgb, #d9534f 45%, transparent)' },
     btnGhost: { padding: '7px 14px', borderRadius: 8, cursor: 'pointer', background: 'transparent', color: 'inherit', border: '1px solid var(--dsh-border, rgba(127,127,127,.35))', whiteSpace: 'nowrap', flexShrink: 0 },
@@ -286,13 +292,13 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } },
               h('button', { style: C.btn, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
               h('button', {
-                style: C.btnGhost, disabled: busy,
+                style: C.btnSecondary, disabled: busy,
                 onClick: () => {
                   set('enabled', true); set('dryRun', true)
                   setStatus('已填入“总开关开 + dryRun”，点保存后生效')
                 },
               }, '只观察模式'),
-              h('button', { style: C.btnGhost, disabled: busy, onClick: () => act('preview') }, '预览一次'),
+              h('button', { style: C.btnInfo, disabled: busy, onClick: () => act('preview') }, '预览一次'),
               h('button', { style: C.btnDanger, disabled: busy, onClick: () => act('run') }, '立即清理')),
             h('div', { style: C.hint }, '「预览一次」永远不删；「立即清理」无视 dryRun 直接删；手动删除不看白名单。'),
             status ? h('div', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null,
