@@ -119,6 +119,23 @@ window.__ModuleLoader__.load({
       @media (prefers-reduced-motion: reduce){ .aac-panel *{ transition:none !important; animation:none !important; } }
     `
 
+    class SettingsBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: null }
+      }
+      static getDerivedStateFromError(error) {
+        return { error: String((error && error.message) || error) }
+      }
+      render() {
+        if (this.state.error) {
+          return h('div', { style: { border: '1px solid #d9534f', borderRadius: 10, padding: 14, color: '#d9534f' } },
+            '设置面板出错了：', this.state.error)
+        }
+        return this.props.children
+      }
+    }
+
     function SettingsSection() {
       const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '' })
       const [form, setForm] = React.useState(null)
@@ -319,6 +336,9 @@ window.__ModuleLoader__.load({
         h('style', null, STYLE),
         h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 12 } },
+            h('div', { className: 'aac-topbar', style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+              h('button', { style: C.btn, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
+              status ? h('span', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null),
             h('div', { style: C.section }, '自动归档清理'),
             h('div', { style: C.hint }, `数据目录：${state.home || '(未知)'}`),
             ...SWITCHES.map(([k, label, tone]) => toggle(k, label, tone)),
@@ -331,16 +351,13 @@ window.__ModuleLoader__.load({
               h('span', { style: C.label }, '白名单 · 工作区路径或标题（一行一个，命中整个工作区都保护）'),
               h('textarea', { style: C.area, value: form.protectWorkspaces, onChange: (e) => set('protectWorkspaces', e.target.value) })),
             h('div', { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } },
-              h('button', { style: C.btn, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
               h('button', {
                 style: C.btnSecondary, disabled: busy,
                 onClick: () => {
                   set('enabled', true); set('dryRun', true)
                   setStatus('已填入“总开关开 + dryRun”，点保存后生效')
                 },
-              }, '只观察模式'),
-              h('button', { style: C.btnInfo, disabled: busy, onClick: () => act('preview') }, '预览一次'),
-              h('button', { style: C.btnDanger, disabled: busy, onClick: () => act('run') }, '立即清理')),
+              }, '只观察模式')),
             h('div', { style: C.hint }, '「预览一次」永远不删；「立即清理」无视 dryRun 直接删；手动删除不看白名单。'),
             status ? h('div', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null,
             logs.length > 0 ? h('pre', {
@@ -393,7 +410,7 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section', id: 'auto-archive-cleaner', order: 460, label: '自动归档清理',
-        }, SettingsSection))
+        }, function Wrapped() { return h(SettingsBoundary, null, h(SettingsSection)) }))
       },
     }
   },
