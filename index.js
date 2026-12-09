@@ -79,6 +79,18 @@ function writeState(paths, state) {
   } catch {}
 }
 
+/** 找到一个会话目录里的日志文件，兼容以后的命名变化。 */
+function findSessionLog(dir) {
+  const direct = join(dir, 'session.v4.jsonl.zstd')
+  if (existsSync(direct)) return direct
+  try {
+    const name = readdirSync(dir).find((n) => /^session\..*\.jsonl(\.zstd)?$/i.test(n))
+    return name ? join(dir, name) : null
+  } catch {
+    return null
+  }
+}
+
 /** 扫描所有工作区目录，返回 normalized id -> { dir, mtime }（mtime 为会话日志最后写入时间）。 */
 function collectSessionDirs(paths) {
   const dirs = new Map()
@@ -98,8 +110,8 @@ function collectSessionDirs(paths) {
     }
     for (const child of children) {
       const dir = join(wsPath, child.name)
-      const logFile = join(dir, 'session.v4.jsonl.zstd')
-      if (!existsSync(logFile)) continue
+      const logFile = findSessionLog(dir)
+      if (!logFile) continue
       let mtime = 0
       try { mtime = statSync(logFile).mtimeMs } catch {}
       dirs.set(normalize(child.name), { dir, mtime })
