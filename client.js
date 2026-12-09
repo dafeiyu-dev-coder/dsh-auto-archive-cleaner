@@ -358,15 +358,6 @@ window.__ModuleLoader__.load({
         h('style', null, STYLE),
         h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 12 } },
-            h('div', { className: 'aac-topbar', style: {
-              display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center',
-              position: 'sticky', top: 0, zIndex: 2, padding: '8px 0',
-              background: 'color-mix(in srgb, Canvas 94%, transparent)', backdropFilter: 'blur(8px)',
-            } },
-              h('button', { style: C.btn, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
-              h('button', { style: C.btnInfo, disabled: busy, onClick: () => act('preview') }, '预览一次'),
-              h('button', { style: C.btnDanger, disabled: busy, onClick: () => act('run') }, '立即清理'),
-              status ? h('span', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null),
             h('div', { style: C.section }, '自动归档清理'),
             h('div', { style: C.hint }, `数据目录：${state.home || '(未知)'}`),
             ...SWITCHES.map(([k, label, tone]) => toggle(k, label, tone)),
@@ -379,14 +370,18 @@ window.__ModuleLoader__.load({
               h('span', { style: C.label }, '白名单 · 工作区路径或标题（一行一个；路径按字面量、不区分大小写，标题可用正则）'),
               h('textarea', { style: C.area, value: form.protectWorkspaces, onChange: (e) => set('protectWorkspaces', e.target.value) })),
             h('div', { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } },
+              h('button', { style: C.btn, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
               h('button', {
                 style: C.btnSecondary, disabled: busy,
                 onClick: () => {
                   set('enabled', true); set('dryRun', true)
                   setStatus('已填入“总开关开 + dryRun”，点保存后生效')
                 },
-              }, '只观察模式')),
+              }, '只观察模式'),
+              h('button', { style: C.btnInfo, disabled: busy, onClick: () => act('preview') }, '预览一次'),
+              h('button', { style: C.btnDanger, disabled: busy, onClick: () => act('run') }, '立即清理')),
             h('div', { style: C.hint }, '「预览一次」永远不删；「立即清理」无视 dryRun 直接删；手动删除不看白名单。'),
+            status ? h('div', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null,
             logs.length > 0 ? h('pre', {
               style: { maxHeight: 180, overflow: 'auto', fontSize: 12, lineHeight: 1.5, margin: 0, padding: 10,
                 borderRadius: 8, background: 'color-mix(in srgb, currentColor 6%, transparent)' },
