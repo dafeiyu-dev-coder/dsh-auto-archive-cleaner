@@ -67,6 +67,9 @@ window.__ModuleLoader__.load({
       .aac-panel input[type="checkbox"]:checked{ background:var(--dsh-accent, #4c8dff); border-color:transparent; }
       .aac-panel input[type="checkbox"]:checked::after{ transform: translateX(16px); background:#fff; }
       .aac-panel input, .aac-panel textarea{ transition: border-color .15s ease, box-shadow .15s ease, background .15s ease; }
+      .aac-panel input[type="number"]{ text-align:center; font-variant-numeric: tabular-nums; padding-left:6px; padding-right:6px; }
+      .aac-panel input[type="number"]::-webkit-outer-spin-button,
+      .aac-panel input[type="number"]::-webkit-inner-spin-button{ -webkit-appearance:none; margin:0; }
       .aac-panel input[type="number"]:hover, .aac-panel textarea:hover{ border-color: color-mix(in srgb, var(--dsh-accent, #4c8dff) 45%, var(--dsh-border, rgba(127,127,127,.35))); }
       .aac-panel input:focus, .aac-panel textarea:focus{ outline:none;
         border-color:var(--dsh-accent, #4c8dff); box-shadow:0 0 0 3px color-mix(in srgb, var(--dsh-accent, #4c8dff) 22%, transparent); }
