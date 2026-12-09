@@ -275,7 +275,9 @@ function cleanup(logger, options, paths) {
   let newlySeen = 0
   for (const id of ids) {
     const key = normalize(id)
-    const first = Number(state.seen[key])
+    let first = Number(state.seen[key])
+    // 系统时间被改过时可能留下“未来时间戳”：当成现在重新计宽限期，避免永远不删或立刻删
+    if (Number.isFinite(first) && first > now + 60_000) first = now
     if (!Number.isFinite(first) || first <= 0) {
       // 第一次看到：只登记，满宽限期才删
       seen[key] = now
@@ -299,7 +301,9 @@ function cleanup(logger, options, paths) {
     for (const [id, dir] of dirs) {
       if (archivedKeys.has(id)) continue
       const mtime = sessionLogMtime(dir)
-      if (mtime && now - mtime >= idleMs) idle.push({ id, mtime })
+      // 文件时间戳落在未来（时钟被改过）时按现在算，宁可晚删也不误删
+      const effective = mtime && mtime > now ? now : mtime
+      if (effective && now - effective >= idleMs) idle.push({ id, mtime: effective })
     }
   }
   // keepRecent：最近动过的 N 个会话永远不按闲置删，给“手滑把天数设太小”留条后路
