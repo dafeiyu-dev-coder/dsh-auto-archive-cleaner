@@ -147,6 +147,11 @@ function removeFromRegistry(paths, ids) {
   if (statSync(paths.registry).mtimeMs !== mtimeMs) return { changed: false, reason: 'registry-touched' }
   const tmp = `${paths.registry}.tmp-${process.pid}`
   writeFileSync(tmp, JSON.stringify(json))
+  // 写盘期间宿主可能又改了一次，落盘前再确认一次
+  if (statSync(paths.registry).mtimeMs !== mtimeMs) {
+    try { rmSync(tmp, { force: true }) } catch {}
+    return { changed: false, reason: 'registry-touched' }
+  }
   renameSync(tmp, paths.registry)
   return { changed: true, removedIds, removedRefs }
 }
