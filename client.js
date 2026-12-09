@@ -358,7 +358,11 @@ window.__ModuleLoader__.load({
         h('style', null, STYLE),
         h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 12 } },
-            h('div', { className: 'aac-topbar', style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+            h('div', { className: 'aac-topbar', style: {
+              display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center',
+              position: 'sticky', top: 0, zIndex: 2, padding: '8px 0',
+              background: 'color-mix(in srgb, Canvas 94%, transparent)', backdropFilter: 'blur(8px)',
+            } },
               h('button', { style: C.btn, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
               status ? h('span', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null),
             h('div', { style: C.section }, '自动归档清理'),
