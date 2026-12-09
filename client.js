@@ -75,6 +75,7 @@ window.__ModuleLoader__.load({
       const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '' })
       const [form, setForm] = React.useState(null)
       const [status, setStatus] = React.useState('')
+      const [logs, setLogs] = React.useState([])
       const [busy, setBusy] = React.useState(false)
 
       React.useEffect(() => {
@@ -135,6 +136,19 @@ window.__ModuleLoader__.load({
           .catch((e) => { setBusy(false); setStatus(`保存失败：${String(e && e.message || e)}`) })
       }
 
+      const act = (action) => {
+        setBusy(true)
+        setStatus('')
+        fetch(`${API}/${action}`, { method: 'POST', credentials: 'same-origin' })
+          .then((r) => r.json())
+          .then((j) => {
+            setBusy(false)
+            if (j && j.ok) { setLogs(j.logs || []); setStatus(action === 'preview' ? '预览完成（没有删除）' : '清理完成') }
+            else setStatus(`失败：${(j && j.error) || '未知错误'}`)
+          })
+          .catch((e) => { setBusy(false); setStatus(`失败：${String(e && e.message || e)}`) })
+      }
+
       const num = (key, label) => h('div', { style: C.row, key },
         h('span', { style: C.label }, label),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
@@ -180,7 +194,13 @@ window.__ModuleLoader__.load({
                   setStatus('已填入“总开关开 + dryRun”，点保存后生效')
                 },
               }, '只观察模式'),
+              h('button', { style: C.btnGhost, disabled: busy, onClick: () => act('preview') }, '预览一次'),
+              h('button', { style: C.btn, disabled: busy, onClick: () => act('run') }, '立即清理'),
               status ? h('span', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null),
+            logs.length > 0 ? h('pre', {
+              style: { maxHeight: 180, overflow: 'auto', fontSize: 12, lineHeight: 1.5, margin: 0, padding: 10,
+                borderRadius: 8, background: 'color-mix(in srgb, currentColor 6%, transparent)' },
+            }, logs.join('\n')) : null,
           )),
       )
     }

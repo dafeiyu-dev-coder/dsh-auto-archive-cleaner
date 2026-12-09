@@ -647,6 +647,25 @@ export function apply(ctx, rawConfig) {
             sendJson(res, 200, { ok: true, config: effectiveConfig, home: paths.home })
             return
           }
+          if (req.method === 'POST' && (action === 'run' || action === 'preview')) {
+            const lines = []
+            const capture = { info: (m) => lines.push(m), warn: (m) => lines.push(m) }
+            const release = acquireLock(paths, capture)
+            if (!release) {
+              sendJson(res, 409, { ok: false, error: '另一个实例正在清理，稍后再试' })
+              return
+            }
+            try {
+              cleanup(capture, {
+                graceHours, dryRun: action === 'preview' ? true : dryRun,
+                idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, minFreeGB,
+              }, paths)
+            } finally {
+              release()
+            }
+            sendJson(res, 200, { ok: true, logs: lines })
+            return
+          }
           if (req.method === 'POST' && action === 'config') {
             const patch = await readBody(req)
             const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : undefined
