@@ -276,7 +276,12 @@ function cleanup(logger, options, paths) {
     return
   }
 
-  const limit = Number.isFinite(maxDeletesPerRun) && maxDeletesPerRun > 0 ? Math.floor(maxDeletesPerRun) : 50
+  const limit = Number.isFinite(maxDeletesPerRun) && maxDeletesPerRun >= 0 ? Math.floor(maxDeletesPerRun) : 50
+  if (limit === 0) {
+    logger?.info?.(`auto-archive-cleaner: maxDeletesPerRun=0，本轮只观察，不删除（命中 ${actionable.length} 个）`)
+    for (const t of actionable) logger?.info?.(`auto-archive-cleaner: [观察] ${t.id}（${t.label}）`)
+    return
+  }
   const batch = actionable.slice(0, limit)
   if (actionable.length > batch.length) {
     logger?.info?.(`auto-archive-cleaner: 本轮命中 ${actionable.length} 个，按上限 ${limit} 个只处理前 ${batch.length} 个，剩下的下一轮继续`)
@@ -368,7 +373,7 @@ export function apply(ctx, rawConfig) {
   const graceHours = Number.isFinite(config.graceHours) && config.graceHours >= 0 ? config.graceHours : 24
   const idleDays = Number.isFinite(config.idleDays) && config.idleDays > 0 ? config.idleDays : 0
   const idleIncludeActive = config.idleIncludeActive === true
-  const maxDeletesPerRun = Number.isFinite(config.maxDeletesPerRun) && config.maxDeletesPerRun > 0
+  const maxDeletesPerRun = Number.isFinite(config.maxDeletesPerRun) && config.maxDeletesPerRun >= 0
     ? Math.floor(config.maxDeletesPerRun)
     : 50
   const dryRun = config.dryRun === true
