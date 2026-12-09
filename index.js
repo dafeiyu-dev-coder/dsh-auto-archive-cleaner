@@ -1,4 +1,4 @@
-/**
+﻿/**
  * dsh-auto-archive-cleaner
  *
  * 定时清理 DSH 会话：按「归档宽限期」和(可选的)「闲置天数」两条规则，
@@ -241,16 +241,58 @@ function acquireLock(paths, logger) {
   return () => { try { rmSync(lockFile, { force: true }) } catch {} }
 }
 
+/** 把配置里的白名单字符串编译成正则（写错的正则退化成子串匹配）。 */
+function compilePatterns(list) {
+  if (!Array.isArray(list)) return []
+  return list
+    .filter((s) => typeof s === 'string' && s.trim() !== '')
+    .map((s) => {
+      try { return new RegExp(s, 'i') } catch { return s.trim() }
+    })
+}
+
+function matchesAny(text, patterns) {
+  for (const p of patterns) {
+    if (p instanceof RegExp) { if (p.test(text)) return true } else if (text.includes(p)) return true
+  }
+  return false
+}
+
+function filterProtected(targets, protect, workspaceIndex) {
+  const idPatterns = compilePatterns(protect?.ids)
+  const wsPatterns = compilePatterns(protect?.workspaces)
+  if (idPatterns.length === 0 && wsPatterns.length === 0) return targets
+  return targets.filter((t) => {
+    if (idPatterns.length > 0 && matchesAny(t.id, idPatterns)) return false
+    const ws = workspaceIndex.get(t.id)
+    if (wsPatterns.length > 0 && ws) {
+      const hay = `${ws.path} ${ws.title}`.trim()
+      if (hay !== '' && matchesAny(hay, wsPatterns)) return false
+    }
+    return true
+  })
+}
+
 function cleanup(logger, options, paths) {
-  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent } = options
+  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect } = options
   if (!existsSync(paths.registry)) {
     logger?.info?.(`auto-archive-cleaner: 本机没有 ${paths.registry}，跳过`)
     return
   }
   let ids = []
+  let workspaceIndex = new Map()
   try {
     const { json } = readRegistry(paths)
     ids = Array.isArray(json?.global?.archivedSessionIds) ? json.global.archivedSessionIds.slice() : []
+    const rows = json?.tables?.workspaces
+    if (rows && typeof rows === 'object') {
+      for (const row of Object.values(rows)) {
+        if (!row || !Array.isArray(row.sessionIds)) continue
+        for (const sid of row.sessionIds) {
+          workspaceIndex.set(normalize(sid), { path: row.path || '', title: row.title || '' })
+        }
+      }
+    }
   } catch (error) {
     logger?.warn?.(`auto-archive-cleaner: 读不到 workspace.json：${error?.message ?? error}`)
     return
@@ -315,10 +357,18 @@ function cleanup(logger, options, paths) {
   const idleIds = idleKeep.map((x) => x.id)
 
   const eligibleKeys = new Set(eligible.map(normalize))
-  const targets = [
+  const allTargets = [
     ...eligible.map((id) => ({ id: normalize(id), label: `归档宽限 ${graceHours}h 已到` })),
     ...idleIds.filter((id) => !eligibleKeys.has(id)).map((id) => ({ id, label: `闲置 ${idleDays} 天` })),
   ]
+
+  // 白名单：按会话 id 或所属工作区（路径/标题）保护，命中就永远不删
+  const protectedTargets = protect ? filterProtected(allTargets, protect, workspaceIndex) : allTargets
+  const skippedProtected = allTargets.length - protectedTargets.length
+  if (skippedProtected > 0) {
+    logger?.info?.(`auto-archive-cleaner: ${skippedProtected} 个会话命中白名单，跳过`)
+  }
+  const targets = protectedTargets
 
   if (targets.length === 0) {
     if (ids.length > 0 && (newlySeen > 0 || dryRun)) {
@@ -453,6 +503,7 @@ export function apply(ctx, rawConfig) {
   const idleDays = Number.isFinite(config.idleDays) && config.idleDays > 0 ? config.idleDays : 0
   const idleIncludeActive = config.idleIncludeActive === true
   const keepRecent = Number.isFinite(config.keepRecent) && config.keepRecent > 0 ? Math.floor(config.keepRecent) : 0
+  const protect = config.protect && typeof config.protect === 'object' ? config.protect : null
   const maxDeletesPerRun = Number.isFinite(config.maxDeletesPerRun) && config.maxDeletesPerRun >= 0
     ? Math.floor(config.maxDeletesPerRun)
     : 50
@@ -478,7 +529,7 @@ export function apply(ctx, rawConfig) {
     try {
       release = acquireLock(paths, logger)
       if (!release) return
-      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent }, paths)
+      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect }, paths)
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     } finally {

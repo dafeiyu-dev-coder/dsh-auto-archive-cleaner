@@ -16,6 +16,10 @@
         idleDays: 0
         idleIncludeActive: false
         keepRecent: 0
+        # 白名单：字符串按正则匹配（大小写不敏感），命中永不删除
+        # protect:
+        #   ids: ['^session-important']
+        #   workspaces: ['工作笔记']
         maxDeletesPerRun: 50
         dryRun: false
         # 多台机器：DSH 数据目录不同时用这两个键覆盖（缺省自动探测 DSH_HOME / DSH_PROFILE_DIR / ~/.dsh）
