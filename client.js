@@ -42,6 +42,21 @@ window.__ModuleLoader__.load({
       section: { fontWeight: 600, marginTop: 4 },
     }
 
+    const LIMITS = {
+      intervalMinutes: [1, 10080],
+      startupDelaySeconds: [0, 86400],
+      graceHours: [0, 87600],
+      maxDeletesPerRun: [0, 100000],
+      idleDays: [0, 3650],
+      keepRecent: [0, 1000],
+      trashDays: [0, 3650],
+      maxTotalMB: [0, 1048576],
+      maxTotalGB: [0, 1024],
+      minFreeGB: [0, 1024],
+      runHoursStart: [-1, 23],
+      runHoursEnd: [-1, 23],
+    }
+
     const NUMBERS = [
       ['intervalMinutes', '检查间隔（分钟）'],
       ['startupDelaySeconds', '启动后延迟（秒）'],
@@ -261,8 +276,15 @@ window.__ModuleLoader__.load({
             onClick: () => set(key, Math.max(0, (Number(form[key]) || 0) - 1)),
           }, '−'),
           h('input', {
-            style: C.num, type: 'number', min: 0, value: form[key] ?? 0,
-            onChange: (e) => set(key, e.target.value === '' ? 0 : Number(e.target.value)),
+            style: C.num, type: 'number',
+            min: LIMITS[key] ? LIMITS[key][0] : 0,
+            max: LIMITS[key] ? LIMITS[key][1] : undefined,
+            value: form[key] ?? 0,
+            onChange: (e) => {
+              const raw = e.target.value === '' ? 0 : Number(e.target.value)
+              const [lo, hi] = LIMITS[key] || [0, Infinity]
+              set(key, Math.min(hi, Math.max(lo, Number.isFinite(raw) ? raw : 0)))
+            },
           }),
           h('button', {
             className: 'aac-step', type: 'button',

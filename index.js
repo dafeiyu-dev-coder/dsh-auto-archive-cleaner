@@ -754,12 +754,22 @@ export function apply(ctx, rawConfig) {
     ctx?.logger?.info?.('auto-archive-cleaner: disabled by config')
     return
   }
-  const intervalMinutes = Number.isFinite(config.intervalMinutes) && config.intervalMinutes > 0
+  const MAX_INTERVAL_MINUTES = 10_080 // 7 天：超过浏览器/Node 定时器 2^31-1ms 上限会被当成 1ms
+  const MAX_STARTUP_SECONDS = 86_400
+  let intervalMinutes = Number.isFinite(config.intervalMinutes) && config.intervalMinutes > 0
     ? config.intervalMinutes
     : 10
-  const startupDelaySeconds = Number.isFinite(config.startupDelaySeconds) && config.startupDelaySeconds >= 0
+  if (intervalMinutes > MAX_INTERVAL_MINUTES) {
+    ctx?.logger?.warn?.(`auto-archive-cleaner: intervalMinutes=${intervalMinutes} 超过上限，按 ${MAX_INTERVAL_MINUTES} 分钟处理`)
+    intervalMinutes = MAX_INTERVAL_MINUTES
+  }
+  let startupDelaySeconds = Number.isFinite(config.startupDelaySeconds) && config.startupDelaySeconds >= 0
     ? config.startupDelaySeconds
     : 30
+  if (startupDelaySeconds > MAX_STARTUP_SECONDS) {
+    ctx?.logger?.warn?.(`auto-archive-cleaner: startupDelaySeconds=${startupDelaySeconds} 超过上限，按 ${MAX_STARTUP_SECONDS} 秒处理`)
+    startupDelaySeconds = MAX_STARTUP_SECONDS
+  }
   const graceHours = Number.isFinite(config.graceHours) && config.graceHours >= 0 ? config.graceHours : 24
   const idleDays = Number.isFinite(config.idleDays) && config.idleDays > 0 ? config.idleDays : 0
   const idleIncludeActive = config.idleIncludeActive === true
