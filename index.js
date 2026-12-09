@@ -202,12 +202,14 @@ function cleanup(logger, options, paths) {
   const graceMs = graceHours * 3_600_000
   const seen = {}
   const eligible = []
+  let newlySeen = 0
   for (const id of ids) {
     const key = normalize(id)
     const first = Number(state.seen[key])
     if (!Number.isFinite(first) || first <= 0) {
       // 第一次看到：只登记，满宽限期才删
       seen[key] = now
+      newlySeen += 1
       continue
     }
     seen[key] = first
@@ -236,8 +238,8 @@ function cleanup(logger, options, paths) {
   ]
 
   if (targets.length === 0) {
-    if (ids.length > 0) {
-      logger?.info?.(`auto-archive-cleaner: ${ids.length - eligible.length} 个归档会话在宽限期内（${graceHours}h），暂不处理`)
+    if (ids.length > 0 && (newlySeen > 0 || dryRun)) {
+      logger?.info?.(`auto-archive-cleaner: 新登记 ${newlySeen} 个，${ids.length - eligible.length} 个归档会话在宽限期内（${graceHours}h），暂不处理`)
     }
     return
   }
