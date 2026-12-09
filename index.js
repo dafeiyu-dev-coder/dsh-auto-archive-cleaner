@@ -113,6 +113,7 @@ function removeFromRegistry(paths, ids) {
   const idSet = new Set(ids.map(normalize))
   if (idSet.size === 0) return { changed: false, reason: 'none' }
   const { json, mtimeMs } = readRegistry(paths)
+  if (!json.global || typeof json.global !== 'object') json.global = {}
   let removedIds = 0
   const archived = Array.isArray(json?.global?.archivedSessionIds) ? json.global.archivedSessionIds : []
   json.global.archivedSessionIds = archived.filter((id) => {
