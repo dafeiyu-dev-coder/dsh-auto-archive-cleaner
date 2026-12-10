@@ -403,6 +403,7 @@ function manualDelete(paths, ids, options, logger) {
     if (!findSessionLog(dir)) { deletedIds.push(id); continue }
     const mtime = sessionLogMtime(dir) || 0
     if (mtime && Date.now() - mtime < 60_000) {
+      skipped += 1
       logger?.warn?.(`auto-archive-cleaner: 跳过正在写入的会话 ${id}`)
       continue
     }

@@ -53,7 +53,7 @@ async function runOnce(home, config) {
   const mod = await loadPlugin()
   const ctx = { logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) }, effect: () => {} }
   mod.apply(ctx, { home, startupDelaySeconds: 0, intervalMinutes: 600, ...config })
-  await new Promise((r) => setTimeout(r, 200))
+  await new Promise((r) => setTimeout(r, 350))
   return logs
 }
 
@@ -757,6 +757,125 @@ test('归档会话也能用工作区白名单保护', async () => {
     writeState(home, { archwl: Date.now() - 3_600_000 })
     await runOnce(home, { graceHours: 0, protect: { workspaces: ['D:\\\\插件'] } })
     assert.equal(fs.existsSync(dir), true, '应被工作区白名单保护')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('手动删除会跳过正在写入的会话并报告 skipped', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'active1')
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const r = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['active1'] })
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.deleted, 0)
+    assert.equal(r.payload.skipped, 1)
+    assert.equal(fs.existsSync(dir), true)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('自动归档在 dryRun 下不改注册表', async () => {
+  const home = makeHome()
+  try {
+    addSession(home, '--w--', 'aadry', 30)
+    writeRegistry(home, [])
+    await runOnce(home, { autoArchiveDays: 7, dryRun: true })
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, [])
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('状态文件缺少 seen 时保留 retry 与历史', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    fs.mkdirSync(path.join(home, 'auto-archive-cleaner'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'),
+      JSON.stringify({ retry: { keepme: Date.now() + 600_000 }, history: [{ at: Date.now(), deleted: 1, bytes: 10 }] }))
+    await runOnce(home, { graceHours: 24 })
+    const st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.equal(Number(st.retry.keepme) > Date.now(), true, 'retry 应保留')
+    assert.equal(st.history.length, 1, '历史应保留')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('隔离区过期清理能处理旧格式条目', async () => {
+  const home = makeHome()
+  try {
+    const trash = path.join(home, 'auto-archive-cleaner', 'trash')
+    const legacy = path.join(trash, '1700000000000-oldid')
+    fs.mkdirSync(legacy, { recursive: true })
+    const old = new Date(Date.now() - 30 * 86_400_000)
+    fs.utimesSync(legacy, old, old)
+    const mod = await loadPlugin()
+    mod.__test.purgeTrash({ trash }, 7, {})
+    assert.equal(fs.existsSync(legacy), false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('隔离区里有坏条目也不影响其他条目', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const trash = path.join(home, 'auto-archive-cleaner', 'trash')
+    fs.mkdirSync(trash, { recursive: true })
+    fs.writeFileSync(path.join(trash, 'weird-entry.json'), '{}')
+    fs.mkdirSync(path.join(trash, '1700000000000__h5a57a5__ok1'), { recursive: true })
+    const host = await startHost(home, {})
+    const r = await host.call('GET', '/auto-archive-cleaner/api/trash')
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.items.length, 2)
+    assert.equal(r.payload.items.some((x) => x.legacy === true), true)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('候选列表在删除后立刻刷新，不返回已删会话', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'cand1')
+    const log = path.join(dir, 'session.v4.jsonl.zstd')
+    const old = new Date(Date.now() - 10 * 60_000)
+    fs.utimesSync(log, old, old)
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const before = await host.call('GET', '/auto-archive-cleaner/api/candidates')
+    assert.equal(before.payload.items.some((x) => x.id === 'cand1'), true)
+    await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['cand1'] })
+    const after = await host.call('GET', '/auto-archive-cleaner/api/candidates')
+    assert.equal(after.payload.items.some((x) => x.id === 'cand1'), false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('容量上限同样受单轮上限约束', async () => {
+  const home = makeHome()
+  try {
+    const dirs = []
+    for (let i = 0; i < 6; i += 1) {
+      const dir = addSession(home, '--w--', 'q' + i)
+      const log = path.join(dir, 'session.v4.jsonl.zstd')
+      fs.writeFileSync(log, Buffer.alloc(1048576))
+      const old = new Date(Date.now() - (30 - i) * 3_600_000)
+      fs.utimesSync(log, old, old)
+      dirs.push(dir)
+    }
+    writeRegistry(home, [])
+    await runOnce(home, { maxTotalMB: 1, maxDeletesPerRun: 2 })
+    const left = dirs.filter((d) => fs.existsSync(d)).length
+    assert.equal(left, 4, '只应删 2 个')
   } finally {
     cleanup(home)
   }
