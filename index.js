@@ -1178,8 +1178,10 @@ export function apply(ctx, rawConfig) {
           if (req.method === 'GET' && action === 'trash') {
             const items = []
             let legacy = 0
-            try {
-              for (const entry of readdirSync(paths.trash, { withFileTypes: true })) {
+            let entries = []
+            try { entries = readdirSync(paths.trash, { withFileTypes: true }) } catch {}
+            for (const entry of entries) {
+              try {
                 const full = join(paths.trash, entry.name)
                 const meta = parseTrashName(entry.name)
                 const movedAt = meta && Number.isFinite(meta.at) && meta.at > 0 ? meta.at : statSync(full).mtimeMs
@@ -1192,8 +1194,8 @@ export function apply(ctx, rawConfig) {
                   continue
                 }
                 items.push({ name: entry.name, id: meta.id, workspace: meta.workspace, ageDays, size, legacy: false })
-              }
-            } catch {}
+              } catch {}
+            }
             items.sort((a, b) => b.name.localeCompare(a.name))
             sendJson(res, 200, { ok: true, items, legacy })
             return
