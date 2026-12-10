@@ -152,6 +152,14 @@ window.__ModuleLoader__.load({
       const [cands, setCands] = React.useState([])
       const [picked, setPicked] = React.useState({})
       const [busy, setBusy] = React.useState(false)
+      const [confirmRun, setConfirmRun] = React.useState(false)
+      const [confirmDelete, setConfirmDelete] = React.useState(false)
+
+      React.useEffect(() => {
+        if (!confirmRun && !confirmDelete) return
+        const timer = setTimeout(() => { setConfirmRun(false); setConfirmDelete(false) }, 4000)
+        return () => clearTimeout(timer)
+      }, [confirmRun, confirmDelete])
 
       const loadTrash = () => {
         fetch(`${API}/trash`, { credentials: 'same-origin' })
@@ -192,6 +200,7 @@ window.__ModuleLoader__.load({
       }
 
       const deletePicked = () => {
+        setConfirmDelete(false)
         const ids = Object.keys(picked).filter((id) => picked[id])
         if (ids.length === 0) { setStatus('先勾选要删的会话'); return }
         setBusy(true)
@@ -386,7 +395,14 @@ window.__ModuleLoader__.load({
                 },
               }, '只观察模式'),
               h('button', { style: C.btnInfo, disabled: busy, onClick: () => act('preview') }, '预览一次'),
-              h('button', { style: C.btnDanger, disabled: busy, onClick: () => act('run') }, '立即清理')),
+              h('button', {
+                style: C.btnDanger, disabled: busy,
+                onClick: () => {
+                  if (!confirmRun) { setConfirmRun(true); setStatus('再点一次确认清理'); return }
+                  setConfirmRun(false)
+                  act('run')
+                },
+              }, confirmRun ? '确认清理' : '立即清理')),
             h('div', { style: C.hint }, '「预览一次」永远不删；「立即清理」无视 dryRun 直接删；手动删除不看白名单。'),
             status ? h('div', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null,
             logs.length > 0 ? h('pre', {
@@ -408,7 +424,16 @@ window.__ModuleLoader__.load({
               h('input', { type: 'checkbox', checked: picked[c.id] === true, onChange: (e) => setPicked((prev) => ({ ...prev, [c.id]: e.target.checked })) }),
               h('span', { style: { fontSize: 13 } }, `${c.id} · ${c.workspace} · ${c.ageDays} 天没动 · ${fmtSize(c.size)}${c.archived ? ' · 已归档' : ''}`))),
             h('div', { style: { display: 'flex', gap: 10 } },
-              h('button', { style: C.btnDanger, disabled: busy, onClick: deletePicked }, '删除所选'),
+              h('button', {
+                style: C.btnDanger, disabled: busy,
+                onClick: () => {
+                  const ids = Object.keys(picked).filter((id) => picked[id])
+                  if (ids.length === 0) { setStatus('先勾选要删的会话'); return }
+                  if (!confirmDelete) { setConfirmDelete(true); setStatus('再点一次确认删除'); return }
+                  setConfirmDelete(false)
+                  deletePicked()
+                },
+              }, confirmDelete ? '确认删除' : '删除所选'),
               h('button', { style: C.btnGhost, disabled: busy, onClick: loadCands }, '刷新候选')),
           )) : null,
         stats ? h('div', { style: C.card },
