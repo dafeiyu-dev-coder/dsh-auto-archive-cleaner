@@ -500,6 +500,17 @@ function matchesAny(text, patterns) {
   return false
 }
 
+/** 从 projcache 的 identity.cwd 兜底推断工作区路径。 */
+function wsInfoFromProjcache(paths, id) {
+  try {
+    const file = join(paths.projcache, `${normalize(id)}.json`)
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    const cwd = parsed && parsed.record && parsed.record.identity && parsed.record.identity.cwd
+    if (typeof cwd === 'string' && cwd !== '') return { path: cwd, title: '' }
+  } catch {}
+  return null
+}
+
 function filterProtected(targets, protect, workspaceIndex) {
   const idPatterns = compilePatterns(protect?.ids)
   const wsPatterns = compilePatterns(protect?.workspaces)
@@ -810,6 +821,13 @@ function cleanup(logger, options, paths) {
   }
 
   // 白名单：按会话 id 或所属工作区（路径/标题）保护，命中就永远不删
+  if (protect && Array.isArray(protect.workspaces) && protect.workspaces.length > 0) {
+    for (const target of allTargets) {
+      if (workspaceIndex.has(target.id)) continue
+      const info = wsInfoFromProjcache(paths, target.id)
+      if (info) workspaceIndex.set(target.id, info)
+    }
+  }
   const protectedTargets = protect ? filterProtected(allTargets, protect, workspaceIndex) : allTargets
   const targets = protectedTargets
   const skippedProtected = allTargets.length - protectedTargets.length

@@ -165,15 +165,27 @@ window.__ModuleLoader__.load({
         fetch(`${API}/state`, { credentials: 'same-origin' })
           .then((r) => r.json())
           .then((j) => {
-            if (!j || !j.ok) return
-            setState({ loading: false, config: j.config, home: j.home || '', error: '' })
-            setForm({
-              ...j.config,
-              protectIds: (j.config.protect && j.config.protect.ids ? j.config.protect.ids : []).join('\n'),
-              protectWorkspaces: (j.config.protect && j.config.protect.workspaces ? j.config.protect.workspaces : []).join('\n'),
-            })
+            if (!j || !j.ok) throw new Error('state unavailable')
+            goApply(j)
           })
-          .catch(() => {})
+          .catch(() => {
+            // 插件重载瞬间可能 404，稍后再试几次
+            setTimeout(() => {
+              fetch(`${API}/state`, { credentials: 'same-origin' })
+                .then((r) => r.json())
+                .then((j) => { if (j && j.ok) goApply(j) })
+                .catch(() => {})
+            }, 1500)
+          })
+      }
+
+      const goApply = (j) => {
+        setState({ loading: false, config: j.config, home: j.home || '', error: '' })
+        setForm({
+          ...j.config,
+          protectIds: (j.config.protect && j.config.protect.ids ? j.config.protect.ids : []).join('\n'),
+          protectWorkspaces: (j.config.protect && j.config.protect.workspaces ? j.config.protect.workspaces : []).join('\n'),
+        })
       }
 
       const loadTrash = () => {

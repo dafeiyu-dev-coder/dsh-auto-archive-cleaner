@@ -738,3 +738,26 @@ test('执行窗口的 -1 表示全天', async () => {
   assert.equal(inRunWindow(22, 6, 2), true)
   assert.equal(inRunWindow(22, 6, 12), false)
 })
+
+test('归档会话也能用工作区白名单保护', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'archwl')
+    fs.mkdirSync(path.join(home, 'storages'), { recursive: true })
+    // 注册表里该会话已不在任何行的 sessionIds 中（模拟归档后从行内移除）
+    fs.writeFileSync(path.join(home, 'storages', 'workspace.json'), JSON.stringify({
+      unit: { name: 'workspace', version: 2 },
+      global: { archivedSessionIds: ['session-archwl'] },
+      tables: { workspaces: { r1: { path: 'D:\\\\插件', title: '插件', sessionIds: [] } } },
+    }))
+    // projcache 里保留真实 cwd
+    const cacheDir = path.join(home, 'storages', 'session_projcache', 'sessions')
+    fs.mkdirSync(cacheDir, { recursive: true })
+    fs.writeFileSync(path.join(cacheDir, 'archwl.json'), JSON.stringify({ version: 1, record: { identity: { cwd: 'D:\\\\插件' } } }))
+    writeState(home, { archwl: Date.now() - 3_600_000 })
+    await runOnce(home, { graceHours: 0, protect: { workspaces: ['D:\\\\插件'] } })
+    assert.equal(fs.existsSync(dir), true, '应被工作区白名单保护')
+  } finally {
+    cleanup(home)
+  }
+})
