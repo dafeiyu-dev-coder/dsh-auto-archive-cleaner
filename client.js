@@ -300,7 +300,7 @@ window.__ModuleLoader__.load({
           .then((r) => r.json())
           .then((j) => {
             setBusy(false)
-            if (j && j.ok) { setLogs(j.logs || []); setStatus(action === 'preview' ? '预览完成（没有删除）' : '清理完成'); loadStats(); loadTrash(); loadCands(); loadHistory() }
+            if (j && j.ok) { setLogs(j.logs || []); setStatus(action === 'preview' ? '已预览（没有删除）' : '已清理完成'); loadStats(); loadTrash(); loadCands(); loadHistory() }
             else setStatus(`失败：${(j && j.error) || '未知错误'}`)
           })
           .catch((e) => { setBusy(false); setStatus(`失败：${String(e && e.message || e)}`) })

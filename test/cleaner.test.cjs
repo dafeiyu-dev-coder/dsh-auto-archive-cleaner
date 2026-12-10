@@ -635,3 +635,34 @@ test('体检能发现并修复孤儿缓存、幽灵归档和空工作区', async
     cleanup(home)
   }
 })
+
+test('容量规则不把非会话目录算进总量', async () => {
+  const home = makeHome()
+  try {
+    const real = addSession(home, '--w--', 'real1') // 1 MB
+    const junk = path.join(home, 'sessions', '--w--', 'session-junk')
+    fs.mkdirSync(junk, { recursive: true })
+    fs.writeFileSync(path.join(junk, 'big.bin'), Buffer.alloc(5 * 1048576))
+    writeRegistry(home, [])
+    await runOnce(home, { maxTotalMB: 2 }) // 真实会话只有 1MB，不应触发删除
+    assert.equal(fs.existsSync(real), true, '真实会话不该被删')
+    assert.equal(fs.existsSync(junk), true, '垃圾目录也不该被碰')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('恢复接口拒绝非法条目名', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const trash = path.join(home, 'auto-archive-cleaner', 'trash')
+    fs.mkdirSync(trash, { recursive: true })
+    const host = await startHost(home, {})
+    const r = await host.call('POST', '/auto-archive-cleaner/api/restore', { name: '1__..__evil' })
+    assert.equal(r.status, 400)
+    assert.equal(r.payload.ok, false)
+  } finally {
+    cleanup(home)
+  }
+})

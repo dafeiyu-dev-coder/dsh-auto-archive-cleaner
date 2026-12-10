@@ -579,6 +579,12 @@ function parseTrashName(name) {
 function restoreFromTrash(paths, name) {
   const meta = parseTrashName(name)
   if (!meta) return { ok: false, error: '这是升级前的旧格式条目，无法自动恢复；到期后会被清理' }
+  if (!/^[A-Za-z0-9._~-]+$/.test(String(name))) return { ok: false, error: '条目名不合法' }
+  if (meta.workspace === '' || meta.workspace === '.' || meta.workspace === '..'
+    || meta.workspace.includes('/') || meta.workspace.includes('\\')) {
+    return { ok: false, error: '工作区名不合法' }
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(meta.id)) return { ok: false, error: '会话 id 不合法' }
   const src = join(paths.trash, name)
   if (!existsSync(src)) return { ok: false, error: '条目不存在' }
   const dest = join(paths.sessions, meta.workspace, `session-${meta.id}`)
@@ -705,9 +711,10 @@ function cleanup(logger, options, paths) {
   // 容量规则：会话总量超过 maxTotalMB，或磁盘剩余低于 minFreeGB，就按最旧优先清
   const quotaTargets = []
   if ((totalLimitBytes > 0 || minFreeGB > 0) && dirs.size > 0) {
+    const sessionDirs = new Map([...dirs].filter(([, d]) => findSessionLog(d)))
     const sizes = new Map()
     let totalBytes = 0
-    for (const [id, dir] of dirs) {
+    for (const [id, dir] of sessionDirs) {
       const size = dirSizeDeep(dir)
       sizes.set(id, size)
       totalBytes += size
@@ -724,7 +731,7 @@ function cleanup(logger, options, paths) {
       if (overTotal) needBytes = Math.max(needBytes, totalBytes - totalLimitBytes)
       if (lowFree) needBytes = Math.max(needBytes, minFreeGB * 1024 ** 3 - freeBytes)
       const archivedAll = new Set(ids.map(normalize))
-      let candidates = [...dirs.entries()]
+      let candidates = [...sessionDirs.entries()]
         .filter(([id]) => !archivedAll.has(id))
         .map(([id]) => ({ id, size: sizes.get(id) || 0, mtime: sessionLogMtime(dirs.get(id)) || 0 }))
         .filter((c) => c.size > 0)
