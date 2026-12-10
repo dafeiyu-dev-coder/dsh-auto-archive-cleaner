@@ -1029,7 +1029,7 @@ export function apply(ctx, rawConfig) {
   let webServer
   try { webServer = ctx?.webServer ?? (typeof ctx?.get === 'function' ? ctx.get('webServer') : undefined) } catch { webServer = undefined }
   if (webServer && typeof webServer.register === 'function') {
-    ctx.effect(() => {
+    const registerRoutes = () => {
       const handler = async (req, res) => {
         try {
           const action = String(req.url ?? '').split('?')[0].replace(/\/+$/, '').split('/').pop()
@@ -1202,7 +1202,13 @@ export function apply(ctx, rawConfig) {
           }
           if (req.method === 'POST' && action === 'restore') {
             const body = await readBody(req)
-            const result = restoreFromTrash(paths, String(body && body.name || ''))
+            const release = acquireLock(paths, logger)
+            if (!release) {
+              sendJson(res, 409, { ok: false, error: '另一个实例正在清理，稍后再试' })
+              return
+            }
+            let result
+            try { result = restoreFromTrash(paths, String(body && body.name || '')) } finally { release() }
             sendJson(res, result.ok ? 200 : 400, result)
             return
           }
@@ -1212,7 +1218,9 @@ export function apply(ctx, rawConfig) {
         }
       }
       return webServer.register({ kind: 'prefix', path: '/auto-archive-cleaner', handler })
-    }, 'auto-archive-cleaner: settings api')
+    }
+    if (typeof ctx.effect === 'function') ctx.effect(registerRoutes, 'auto-archive-cleaner: settings api')
+    else registerRoutes()
   }
 
   let disposed = false

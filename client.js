@@ -161,6 +161,21 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [confirmRun, confirmDelete])
 
+      const reloadState = () => {
+        fetch(`${API}/state`, { credentials: 'same-origin' })
+          .then((r) => r.json())
+          .then((j) => {
+            if (!j || !j.ok) return
+            setState({ loading: false, config: j.config, home: j.home || '', error: '' })
+            setForm({
+              ...j.config,
+              protectIds: (j.config.protect && j.config.protect.ids ? j.config.protect.ids : []).join('\n'),
+              protectWorkspaces: (j.config.protect && j.config.protect.workspaces ? j.config.protect.workspaces : []).join('\n'),
+            })
+          })
+          .catch(() => {})
+      }
+
       const loadTrash = () => {
         fetch(`${API}/trash`, { credentials: 'same-origin' })
           .then((r) => r.json())
@@ -236,28 +251,11 @@ window.__ModuleLoader__.load({
       }
 
       React.useEffect(() => {
-        let alive = true
+        reloadState()
         loadTrash()
         loadStats()
         loadHistory()
         loadCands()
-        fetch(`${API}/state`, { credentials: 'same-origin' })
-          .then((r) => r.json())
-          .then((j) => {
-            if (!alive) return
-            if (j && j.ok) {
-              setState({ loading: false, config: j.config, home: j.home || '', error: '' })
-              setForm({
-                ...j.config,
-                protectIds: (j.config.protect && j.config.protect.ids ? j.config.protect.ids : []).join('\n'),
-                protectWorkspaces: (j.config.protect && j.config.protect.workspaces ? j.config.protect.workspaces : []).join('\n'),
-              })
-            } else {
-              setState({ loading: false, config: null, home: '', error: (j && j.error) || '读取失败' })
-            }
-          })
-          .catch((e) => alive && setState({ loading: false, config: null, home: '', error: String(e && e.message || e) }))
-        return () => { alive = false }
       }, [])
 
       if (state.loading) return h('div', { style: C.card }, h('div', null, '正在读取配置…'))
@@ -296,7 +294,7 @@ window.__ModuleLoader__.load({
           .then((r) => r.json())
           .then((j) => {
             setBusy(false)
-            if (j && j.ok) setStatus('已保存，插件会重新加载生效')
+            if (j && j.ok) { setStatus('已保存，插件会重新加载生效'); setTimeout(reloadState, 1200) }
             else setStatus(`保存失败：${(j && j.error) || '未知错误'}`)
           })
           .catch((e) => { setBusy(false); setStatus(`保存失败：${String(e && e.message || e)}`) })
