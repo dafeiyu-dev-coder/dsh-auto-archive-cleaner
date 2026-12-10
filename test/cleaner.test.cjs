@@ -714,3 +714,27 @@ test('隔离区列表按移动时间算天数', async () => {
     cleanup(home)
   }
 })
+
+test('总开关关闭时设置接口仍然可用', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const host = await startHost(home, { enabled: false })
+    const r = await host.call('GET', '/auto-archive-cleaner/api/state')
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.config.enabled, false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('执行窗口的 -1 表示全天', async () => {
+  const mod = await loadPlugin()
+  const { inRunWindow } = mod.__test
+  assert.equal(inRunWindow(-1, 5, 3), true)
+  assert.equal(inRunWindow(2, -1, 3), true)
+  assert.equal(inRunWindow(8, 12, 9), true)
+  assert.equal(inRunWindow(8, 12, 13), false)
+  assert.equal(inRunWindow(22, 6, 2), true)
+  assert.equal(inRunWindow(22, 6, 12), false)
+})

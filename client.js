@@ -65,7 +65,7 @@ window.__ModuleLoader__.load({
       ['graceHours', '归档宽限期（小时）'],
       ['maxDeletesPerRun', '单轮最多删（0=只看不删）'],
       ['autoArchiveDays', '自动归档：多少天没动（0=关闭）'],
-      ['idleDays', '闲置天数（0=关闭，需先开下面的开关）'],
+      ['idleDays', '闲置天数（0=关闭，需先开上面的开关）'],
       ['keepRecent', '最近 N 个会话不按闲置规则删'],
       ['trashDays', '隔离区保留天数（0=直接删除，不隔离）'],
       ['maxTotalMB', '会话总量上限（MB，0=关闭）'],
@@ -222,9 +222,6 @@ window.__ModuleLoader__.load({
             setBusy(false)
             setStatus(j && j.ok ? '已恢复' : `恢复失败：${(j && j.error) || '未知错误'}`)
             loadTrash(); loadStats(); loadCands(); loadHistory()
-        loadStats()
-        loadHistory()
-        loadCands()
           })
           .catch((e) => { setBusy(false); setStatus(`恢复失败：${String(e && e.message || e)}`) })
       }
@@ -232,6 +229,9 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         let alive = true
         loadTrash()
+        loadStats()
+        loadHistory()
+        loadCands()
         fetch(`${API}/state`, { credentials: 'same-origin' })
           .then((r) => r.json())
           .then((j) => {

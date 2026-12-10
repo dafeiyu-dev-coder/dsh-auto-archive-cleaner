@@ -942,10 +942,8 @@ function cleanup(logger, options, paths) {
 
 export function apply(ctx, rawConfig) {
   const config = rawConfig && typeof rawConfig === 'object' ? rawConfig : {}
-  if (config.enabled === false) {
-    ctx?.logger?.info?.('auto-archive-cleaner: disabled by config')
-    return
-  }
+  const enabled = config.enabled !== false
+  if (!enabled) ctx?.logger?.info?.('auto-archive-cleaner: 总开关关闭，定时清理停用（手动按钮仍可用）')
   const MAX_INTERVAL_MINUTES = 10_080 // 7 天：超过浏览器/Node 定时器 2^31-1ms 上限会被当成 1ms
   const MAX_STARTUP_SECONDS = 86_400
   let intervalMinutes = Number.isFinite(config.intervalMinutes) && config.intervalMinutes > 0
@@ -972,8 +970,8 @@ export function apply(ctx, rawConfig) {
   const maxTotalMB = Number.isFinite(config.maxTotalMB) && config.maxTotalMB > 0 ? Math.floor(config.maxTotalMB) : 0
   const maxTotalGB = Number.isFinite(config.maxTotalGB) && config.maxTotalGB > 0 ? Number(config.maxTotalGB) : 0
   const minFreeGB = Number.isFinite(config.minFreeGB) && config.minFreeGB > 0 ? Number(config.minFreeGB) : 0
-  const runHoursStart = Number.isInteger(config.runHoursStart) ? Math.min(23, Math.max(0, config.runHoursStart)) : -1
-  const runHoursEnd = Number.isInteger(config.runHoursEnd) ? Math.min(23, Math.max(0, config.runHoursEnd)) : -1
+  const runHoursStart = Number.isInteger(config.runHoursStart) ? Math.min(23, Math.max(-1, config.runHoursStart)) : -1
+  const runHoursEnd = Number.isInteger(config.runHoursEnd) ? Math.min(23, Math.max(-1, config.runHoursEnd)) : -1
   const maxDeletesPerRun = Number.isFinite(config.maxDeletesPerRun) && config.maxDeletesPerRun >= 0
     ? Math.floor(config.maxDeletesPerRun)
     : 50
@@ -992,7 +990,7 @@ export function apply(ctx, rawConfig) {
 
   // ---------- 设置面板用的本地 JSON API ----------
   const effectiveConfig = {
-    enabled: true,
+    enabled,
     intervalMinutes,
     startupDelaySeconds,
     graceHours,
@@ -1219,6 +1217,7 @@ export function apply(ctx, rawConfig) {
   let lastWindowLogHour = -1
   const run = () => {
     if (disposed) return
+    if (!enabled) return
     const hour = new Date().getHours()
     if (!inRunWindow(runHoursStart, runHoursEnd, hour)) {
       if (lastWindowLogHour !== hour) {
@@ -1253,4 +1252,4 @@ export function apply(ctx, rawConfig) {
   }, 'auto-archive-cleaner: timer')
 }
 
-export const __test = { moveToTrash, restoreFromTrash, parseTrashName, purgeTrash, encodeWorkspaceDir }
+export const __test = { moveToTrash, restoreFromTrash, parseTrashName, purgeTrash, encodeWorkspaceDir, inRunWindow, doctorScan }
