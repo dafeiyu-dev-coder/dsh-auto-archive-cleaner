@@ -666,3 +666,51 @@ test('恢复接口拒绝非法条目名', async () => {
     cleanup(home)
   }
 })
+
+test('删除后不报内部错误，并把历史写进状态', async () => {
+  const home = makeHome()
+  try {
+    addSession(home, '--w--', 'hist1')
+    writeRegistry(home, ['session-hist1'])
+    writeState(home, { hist1: Date.now() - 3_600_000 })
+    const logs = await runOnce(home, { graceHours: 0 })
+    assert.equal(logs.some((l) => l.includes('idleDeleted') || l.includes('Cannot access') || l.includes('is not defined')), false, '不应有内部错误')
+    const st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.equal(st.history.length, 1)
+    assert.equal(st.history[0].deleted, 1)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('手动 run 也会执行自动归档', async () => {
+  const home = makeHome()
+  try {
+    addSession(home, '--w--', 'aa9', 30)
+    writeRegistry(home, [])
+    const host = await startHost(home, { autoArchiveDays: 7, graceHours: 24 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.status, 200)
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, ['session-aa9'])
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('隔离区列表按移动时间算天数', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'tr9', 30)
+    writeRegistry(home, [])
+    const mod = await loadPlugin()
+    const { moveToTrash } = mod.__test
+    moveToTrash(dir, path.join(home, 'auto-archive-cleaner', 'trash'), 'tr9', {})
+    const host = await startHost(home, {})
+    const r = await host.call('GET', '/auto-archive-cleaner/api/trash')
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.items[0].ageDays, 0, '刚移进去应显示 0 天')
+  } finally {
+    cleanup(home)
+  }
+})

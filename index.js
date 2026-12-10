@@ -337,7 +337,18 @@ function doctorFix(paths, logger) {
     try { rmSync(join(paths.sessions, name), { recursive: true, force: true }); dirsRemoved += 1 } catch {}
   }
   if (report.staleLock) {
-    try { rmSync(join(dirname(paths.stateFile), 'run.lock'), { force: true }) } catch {}
+    const lockFile = join(dirname(paths.stateFile), 'run.lock')
+    try {
+      const info = JSON.parse(readFileSync(lockFile, 'utf8'))
+      const age = Date.now() - Number(info.at)
+      let alive = false
+      if (Number.isInteger(info.pid) && info.pid > 0) {
+        try { process.kill(info.pid, 0); alive = true } catch {}
+      }
+      if (!alive || !Number.isFinite(age) || age > 10 * 60_000) rmSync(lockFile, { force: true })
+    } catch {
+      try { rmSync(lockFile, { force: true }) } catch {}
+    }
   }
   snapshotCache.at = 0
   return {
@@ -555,6 +566,10 @@ function reattachSession(paths, workspaceDirName, id) {
       if (statSync(paths.registry).mtimeMs !== mtimeMs) return false
       const tmp = `${paths.registry}.tmp-${process.pid}`
       writeFileSync(tmp, JSON.stringify(json))
+      if (statSync(paths.registry).mtimeMs !== mtimeMs) {
+        try { rmSync(tmp, { force: true }) } catch {}
+        return false
+      }
       renameSync(tmp, paths.registry)
       return true
     }
@@ -909,15 +924,14 @@ function cleanup(logger, options, paths) {
     const set = new Set([...pendingLeft, ...deletedIds.map(normalize)])
     nextPending = [...set].slice(0, 500)
   }
+  const labelById = new Map(targets.map((x) => [x.id, x.label]))
+  const idleDeleted = deletedIds.filter((id) => String(labelById.get(id) || '').startsWith('闲置')).length
   let history = Array.isArray(state.history) ? state.history.slice() : []
   if (deleted > 0) {
     history.push({ at: Date.now(), deleted, bytes, idle: idleDeleted })
     history = history.slice(-20)
   }
   writeState(paths, { version: 1, seen: nextSeen, retry: nextRetry, pendingCleanup: nextPending, history }, logger)
-
-  const labelById = new Map(targets.map((x) => [x.id, x.label]))
-  const idleDeleted = deletedIds.filter((id) => String(labelById.get(id) || '').startsWith('闲置')).length
   logger?.info?.(
     `auto-archive-cleaner: 归档 ${ids.length} 个（宽限 ${graceHours}h）`
     + (idleEnabled ? ` + 闲置命中 ${idleIds.length} 个（${idleDays} 天）` : '，闲置关闭')
@@ -1042,7 +1056,7 @@ export function apply(ctx, rawConfig) {
             try {
               cleanup(capture, {
                 graceHours, dryRun: action === 'preview',
-                idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, minFreeGB,
+                idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB, autoArchiveDays,
               }, paths)
             } finally {
               release()
@@ -1167,10 +1181,11 @@ export function apply(ctx, rawConfig) {
             try {
               for (const entry of readdirSync(paths.trash, { withFileTypes: true })) {
                 const full = join(paths.trash, entry.name)
-                let ageDays = 0
-                try { ageDays = Math.max(0, Math.floor((Date.now() - statSync(full).mtimeMs) / 86_400_000)) } catch {}
-                const size = entry.isDirectory() ? dirSize(full) : 0
                 const meta = parseTrashName(entry.name)
+                const movedAt = meta && Number.isFinite(meta.at) && meta.at > 0 ? meta.at : statSync(full).mtimeMs
+                let ageDays = 0
+                try { ageDays = Math.max(0, Math.floor((Date.now() - movedAt) / 86_400_000)) } catch {}
+                const size = entry.isDirectory() ? dirSize(full) : 0
                 if (!meta) {
                   legacy += 1
                   items.push({ name: entry.name, id: '(旧格式)', workspace: '升级前条目', ageDays, size, legacy: true })
