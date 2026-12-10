@@ -880,3 +880,32 @@ test('容量上限同样受单轮上限约束', async () => {
     cleanup(home)
   }
 })
+
+test('maxDeletesPerRun=0 时自动归档也不动注册表', async () => {
+  const home = makeHome()
+  try {
+    addSession(home, '--w--', 'obsaa', 30)
+    writeRegistry(home, [])
+    await runOnce(home, { autoArchiveDays: 7, maxDeletesPerRun: 0 })
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, [], '只观察模式不应自动归档')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('只观察模式也不会清理过期隔离区', async () => {
+  const home = makeHome()
+  try {
+    const trash = path.join(home, 'auto-archive-cleaner', 'trash')
+    const oldEntry = path.join(trash, '1700000000000__h5a57a5__o1')
+    fs.mkdirSync(oldEntry, { recursive: true })
+    const old = new Date(Date.now() - 30 * 86_400_000)
+    fs.utimesSync(oldEntry, old, old)
+    writeRegistry(home, [])
+    await runOnce(home, { trashDays: 7, maxDeletesPerRun: 0 })
+    assert.equal(fs.existsSync(oldEntry), true, '只观察时不应删除过期条目')
+  } finally {
+    cleanup(home)
+  }
+})

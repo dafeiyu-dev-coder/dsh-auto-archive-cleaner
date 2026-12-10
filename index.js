@@ -689,7 +689,7 @@ function cleanup(logger, options, paths) {
   }
   const now = Date.now()
   // 隔离区过期清理与是否有删除无关，每轮都跑
-  if (!dryRun) purgeTrash(paths, trashDays, logger)
+  if (!dryRun && maxDeletesPerRun !== 0) purgeTrash(paths, trashDays, logger)
   const graceMs = graceHours * 3_600_000
   const seen = {}
   const eligible = []
@@ -776,7 +776,7 @@ function cleanup(logger, options, paths) {
   }
 
   // 自动归档：太久没动的会话先移进归档列表，让侧栏清爽；文件保留，之后按宽限期处理
-  if (autoArchiveDays > 0) {
+  if (autoArchiveDays > 0 && maxDeletesPerRun !== 0) {
     const idleMs = autoArchiveDays * 86_400_000
     const archivedKeys = new Set(ids.map(normalize))
     let toArchive = []

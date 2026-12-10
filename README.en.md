@@ -1,8 +1,8 @@
 # dsh-auto-archive-cleaner
 
-> Automatically and permanently delete archived DSH sessions after a grace period: session directory, archive registry and projection cache, all in one pass.
+> Clean up DSH sessions on your rules: archived ones after a grace period, idle ones moved to the archive first, and the oldest removed when a size limit is hit — with an optional trash you can restore from.
 
-DSH's "archive" only moves a session into the archived set; the session data stays on disk and keeps growing. This plugin checks the archived set on a timer and removes what has been archived long enough.
+DSH's "archive" only moves a session into the archived set; the session data stays on disk and keeps growing. This plugin checks on a timer, deletes what has been archived long enough, and can also clean idle sessions and enforce disk limits, with a whitelist, trash and a settings panel.
 
 Unlike plugins that only add manual delete buttons, cleanup here runs **on a schedule**: every run is logged, the panel lets you **preview** candidates, inspect **history** and **stats**, **restore** from the trash with one click, and **configure** every rule.
 
@@ -24,8 +24,10 @@ Each round (every 10 minutes by default, with one run 30s after DSH starts):
 
 ## Safety
 
-- Only sessions in the archived set are touched; active and non-archived sessions are never affected.
-- **24h grace period**: the first time an archived session is seen, only its timestamp is recorded; deletion waits until the grace period passes.
+- Archived sessions follow the grace period: the first time one is seen only its timestamp is recorded; deletion waits for `graceHours`.
+- Non-archived sessions are left alone unless `idleIncludeActive` is true, and size rules only apply when a limit is configured.
+- **Whitelist**: entries in `protect.ids` / `protect.workspaces` are never deleted automatically.
+- **Trash**: with `trashDays > 0`, deletions move to a trash folder first and can be restored from the panel.
 - **dryRun**: set `true` to log what would be deleted without deleting anything.
 - **Never clobbers the host**: the registry write is guarded by an mtime check; if DSH wrote it in the meantime, the round is skipped and retried later.
 - All errors are logged, never propagated into DSH.
@@ -41,20 +43,32 @@ Override by id in the profile's `cordis.patch.yml`:
     intervalMinutes: 10
     startupDelaySeconds: 30
     graceHours: 24
+    autoArchiveDays: 0
     idleDays: 0
     idleIncludeActive: false
     keepRecent: 0
+    trashDays: 0
+    maxTotalMB: 0
+    maxTotalGB: 0
+    minFreeGB: 0
+    protect:
+      ids: ['^session-important']
+      workspaces: ['Work notes']
     maxDeletesPerRun: 50
     dryRun: false
+    # runHoursStart: 2
+    # runHoursEnd: 6
     # Multi-machine: point at this host's DSH data dir explicitly, or let it autodetect
     # home: D:/somewhere/.dsh
     # sessionsRoot: D:/somewhere/.dsh/sessions
 ```
 
-Two delete rules can run together:
+Several rules can run together:
 
 1. **Archive grace** — delete `graceHours` after the session enters the archived set, so an accidental archive stays recoverable.
-2. **Idle delete** — needs both `idleDays` and `idleIncludeActive: true`; `idleDays` alone does nothing (the startup log warns). It only handles non-archived sessions whose log has not been written for that many days. The conversation you are in keeps writing, so it never matches. Archived sessions are rule 1's job.
+2. **Idle delete** — needs both `idleDays` and `idleIncludeActive: true`; it only handles non-archived sessions.
+3. **Size limits** — with `maxTotalMB`/`maxTotalGB` or `minFreeGB`, the oldest sessions are removed until the limit is met.
+4. **Auto archive** — with `autoArchiveDays > 0`, old sessions are moved into the archived set first (files kept).
 
 Try `dryRun: true` for a day and read the "would delete" list before switching it off.
 

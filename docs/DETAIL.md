@@ -2,48 +2,65 @@
 
 ## 一句话
 
-把已归档的 DSH 会话在宽限期后自动彻底删除，归档不占磁盘。
+把 DSH 的会话按规则自动清理：归档的等宽限期、太久没动的先归档、超容量按最旧清，删除前还能先进隔离区。
 
 ## 解决的问题
 
-DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日志（`~/.dsh/sessions/**`）和投影缓存都还在。长期使用下来，归档会话会越积越多，一个几百 MB 的会话目录被遗忘很久也无人清理。这个插件把「归档 → 等一等 → 真删」变成自动流程。
+DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日志（`~/.dsh/sessions/**`）和投影缓存都还在。长期使用下来，归档会话会越积越多，一个几百 MB 的会话目录被遗忘很久也无人清理。这个插件把「归档 → 等一等 → 真删」变成自动流程，同时提供闲置清理、容量上限和隔离区恢复。
 
 ## 工作机制
 
-- 定时读取 `~/.dsh/storages/workspace.json` 中的 `global.archivedSessionIds`
-- 第一次看到某个归档会话时只登记时间（`~/.dsh/auto-archive-cleaner/state.json`）
-- 满宽限期（默认 24 小时）后执行删除：
-  1. 会话目录 `~/.dsh/sessions/<工作区>/<会话>/` 递归删除
-  2. 从 `archivedSessionIds` 与各工作区 `sessionIds` 中移除该 id
-  3. 删除 `~/.dsh/storages/session_projcache/sessions/<id>.json`
-  4. 清理因此变空的会话分组目录
-- 写注册表前比对 mtime：宿主在本轮中改过注册表就跳过，下一轮再试，避免覆盖宿主自己的写入
+每一轮（默认 10 分钟）会：
+
+- 读取 `~/.dsh/storages/workspace.json` 的 `global.archivedSessionIds`
+- **归档宽限**：第一次看到某个归档会话时只登记时间，满 `graceHours`（默认 24 小时）才删
+- **自动归档**（可选）：超过 `autoArchiveDays` 天没写入的会话先加进归档集合，只改注册表、不动文件
+- **闲置删除**（可选，需 `idleIncludeActive: true`）：未归档会话超过 `idleDays` 天没写入就删
+- **容量上限**（可选）：会话总量超过 `maxTotalMB`/`maxTotalGB`，或磁盘剩余低于 `minFreeGB`，按最旧优先删
+- **隔离区**（可选）：`trashDays > 0` 时删除改为移进 `auto-archive-cleaner/trash`，保留 N 天后才真删，面板可一键恢复
+- 删除动作统一：删会话目录、从归档集合与各工作区 `sessionIds` 移除、删投影缓存、收走空的分组目录
+- 写注册表前比对 mtime：宿主在本轮改过就跳过，下一轮再试，避免覆盖宿主写入
+- 白名单（`protect.ids` / `protect.workspaces`）命中的会话不会被自动删除
+- 单轮最多删 `maxDeletesPerRun` 个，失败会退避 30 分钟
 
 ## 配置项
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `enabled` | `true` | 总开关 |
-| `intervalMinutes` | `10` | 检查间隔（分钟） |
+| `enabled` | `true` | 总开关；关闭后停止定时清理，手动按钮仍可用 |
+| `intervalMinutes` | `10` | 检查间隔（分钟），上限 10080 |
 | `startupDelaySeconds` | `30` | DSH 启动后延迟多久先跑一轮 |
 | `graceHours` | `24` | 归档后保留多少小时才删除，`0` 表示下一轮就删 |
+| `autoArchiveDays` | `0` | 大于 0 时，这么多天没动的会话先移进归档（不删文件） |
+| `idleDays` | `0` | 闲置删除天数，需配合 `idleIncludeActive` |
+| `idleIncludeActive` | `false` | 是否允许闲置规则删除未归档会话 |
+| `keepRecent` | `0` | 最近 N 个会话不按闲置/容量规则删 |
+| `trashDays` | `0` | 大于 0 时删除先移进隔离区，保留这么多天 |
+| `maxTotalMB` / `maxTotalGB` | `0` | 会话总量上限，GB 优先于 MB，0 为关闭 |
+| `minFreeGB` | `0` | 磁盘剩余下限，低于它开始清理 |
+| `maxDeletesPerRun` | `50` | 单轮最多删几个，`0` 表示只观察 |
 | `dryRun` | `false` | `true` 时只写日志，不删任何文件 |
+| `protect` | 空 | 白名单：`ids` 按正则，`workspaces` 按路径字面量或标题正则 |
+| `runHoursStart` / `runHoursEnd` | `-1` | 定时清理的执行窗口，`-1` 表示全天 |
+| `home` / `sessionsRoot` | 自动探测 | 多台机器或多数据目录时显式指定 |
 
-在 profile 的 `cordis.patch.yml` 里以同 id 覆盖即可，无需改插件代码。
+在 profile 的 `cordis.patch.yml` 里以同 id 覆盖即可，也可以在设置面板里改。
 
 ## 安全边界
 
-- 只处理归档集合内的会话，活跃会话与未归档会话永不被碰
-- 宽限期 + dryRun 双层保护
-- 删除前会记录日志：会话 id、大小、注册表处理结果
-- 删除不可恢复；宽限期就是留给后悔的时间
-- 宿主内存缓存导致的「归档 id 回写」会被下一轮再清一次，重启后彻底干净
+- 归档会话只走宽限期删除，不会因为闲置规则提前被删
+- 闲置删除默认关闭，必须显式打开 `idleIncludeActive`
+- 白名单命中的会话不会被自动删除；手动删除不受白名单限制（由用户明确选择）
+- 隔离区优先：`trashDays > 0` 时删除可恢复，过期才真删
+- 手动「立即清理」和「删除所选」需要点两次确认
+- 写注册表前做 mtime 守卫；跨进程有 `run.lock`，避免两个实例互抢
+- 任何异常只记日志，不影响 DSH 主体
 
 ## 适用场景
 
 - 有「看完就归档」习惯、又不希望归档会话永远占磁盘的 DSH 用户
 - 会话多、日志体积大的长期使用者
-- 希望把归档变成「删除前的缓冲」而不是「永久收藏夹」的人
+- 想按容量自动控制磁盘占用，同时保留误删恢复能力的人
 
 ## 安装
 
@@ -53,6 +70,8 @@ dsh plugin --profile <profile> add dsh-auto-archive-cleaner
 
 ## 排查
 
-- 没生效：先看 `~/.dsh/storages/workspace.json` 里的 `global.archivedSessionIds` 是否非空
+- 没生效：先看 `global.archivedSessionIds` 是否非空，或确认总开关与执行窗口
 - 想先观察：把 `dryRun` 设为 `true`，日志里会出现 `[dryRun] 将删除 ...`
-- 一直不删：检查宽限期是否还没到（`state.json` 里记录了每个 id 的首次出现时间）
+- 闲置规则不生效：确认 `idleIncludeActive: true`
+- 一直不删：检查宽限期（`state.json` 记录首次出现时间）和退避记录
+- 面板读不到配置：确认插件版本 ≥ 1.10.5（总开关关闭时接口仍在线）
