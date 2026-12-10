@@ -203,7 +203,7 @@ window.__ModuleLoader__.load({
           .then((r) => r.json())
           .then((j) => {
             setBusy(false)
-            if (j && j.ok) { setStatus(`已删除 ${j.deleted} 个`); setPicked({}); setLogs(j.logs || []) }
+            if (j && j.ok) { setStatus(`已删除 ${j.deleted} 个${j.skipped ? `（${j.skipped} 个正在写入，已跳过）` : ''}`); setPicked({}); setLogs(j.logs || []) }
             else setStatus(`删除失败：${(j && j.error) || '未知错误'}`)
             loadCands(); loadStats(); loadTrash(); loadHistory()
           })
@@ -252,7 +252,11 @@ window.__ModuleLoader__.load({
       }, [])
 
       if (state.loading) return h('div', { style: C.card }, h('div', null, '正在读取配置…'))
-      if (state.error) return h('div', { style: C.card }, h('div', { style: C.bad }, `读取失败：${state.error}`))
+      if (state.error) {
+        return h('div', { style: C.card, display: 'grid', gap: 10 },
+          h('div', { style: C.bad }, `读取失败：${state.error}`),
+          h('button', { style: C.btnGhost, onClick: () => window.location.reload() }, '重新加载页面'))
+      }
       if (!form) return null
 
       const set = (key, value) => setForm((prev) => ({ ...prev, [key]: value }))
@@ -347,6 +351,9 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
           h('input', {
             type: 'checkbox',
+            role: 'switch',
+            'aria-checked': form[key] === true,
+            'aria-label': label,
             className: 'aac-switch' + (tone ? ' aac-switch--' + tone : ''),
             checked: form[key] === true,
             onChange: (e) => set(key, e.target.checked),
@@ -413,7 +420,7 @@ window.__ModuleLoader__.load({
               `最早 ${stats.oldest ? new Date(stats.oldest).toLocaleString() : '—'} · 最近 ${stats.newest ? new Date(stats.newest).toLocaleString() : '—'}`),
             h('div', { style: C.hint },
               `磁盘剩余 ${stats.freeBytes === null ? '未知' : fmtSize(stats.freeBytes)} · 隔离区 ${stats.trashItems} 个 / ${fmtSize(stats.trashBytes)}`),
-            h('button', { style: C.btnGhost, onClick: () => { loadStats(); loadTrash() } }, '刷新概况'),
+            h('button', { style: C.btnGhost, onClick: () => { loadStats(); loadTrash(); loadHistory(); loadCands() } }, '刷新概况'),
           )) : null,
         h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 10 } },

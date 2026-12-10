@@ -395,6 +395,7 @@ function manualDelete(paths, ids, options, logger) {
   const emptied = new Set()
   let deleted = 0
   let bytes = 0
+  let skipped = 0
   for (const raw of ids) {
     const id = normalize(raw)
     const dir = dirs.get(id)
@@ -432,7 +433,7 @@ function manualDelete(paths, ids, options, logger) {
       writeState(paths, { ...st, history: history.slice(-20) }, logger)
     } catch {}
   }
-  return { deleted, bytes, registry }
+  return { deleted, bytes, skipped, registry }
 }
 
 /** 跨进程锁：多开或热重载时同一份数据只允许一轮清理，避免注册表互相覆盖。 */
@@ -1117,6 +1118,7 @@ export function apply(ctx, rawConfig) {
             sendJson(res, 200, {
               ok: true,
               deleted: result.deleted,
+              skipped: result.skipped || 0,
               bytes: result.bytes,
               registry: result.registry,
               logs: [`手动删除 ${result.deleted} 个，${formatSize(result.bytes)}`],
