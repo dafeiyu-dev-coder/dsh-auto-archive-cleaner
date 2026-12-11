@@ -476,22 +476,26 @@ test('自动归档不碰白名单里的会话', async () => {
 })
 
 // ---------- HTTP 接口集成测试 ----------
-function startHost(home, config) {
+function startHost(home, config, opts = {}) {
   let handler = null
   const logs = []
+  // opts.connection === null 表示宿主没有 connection 服务；缺省给一个放行的桩。
+  const connection = opts.connection === undefined ? { requestRejection: () => undefined } : opts.connection
   const ctx = {
     logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
     effect: (fn) => { fn(); return () => {} },
     webServer: { register: ({ handler: h }) => { handler = h; return () => {} } },
-    get: () => undefined,
+    get: (name) => (name === 'connection' ? connection ?? undefined : undefined),
+    ...(connection ? { connection } : {}),
   }
   return loadPlugin().then((mod) => {
     mod.apply(ctx, { home, startupDelaySeconds: 600, intervalMinutes: 600, ...config })
-    const call = async (method, path, body, headers) => {
+    const call = async (method, path, body, headers, remoteAddress) => {
       const req = {
         method,
         url: path,
         headers: headers || { 'content-type': 'application/json' },
+        socket: { remoteAddress: remoteAddress || opts.remoteAddress || '127.0.0.1' },
         async *[Symbol.asyncIterator]() {
           if (body !== undefined) yield Buffer.from(JSON.stringify(body))
         },
@@ -499,8 +503,13 @@ function startHost(home, config) {
       let status = 0
       let payload = null
       const res = {
+        statusCode: 0,
         writeHead: (s) => { status = s },
-        end: (b) => { payload = b ? JSON.parse(b) : null },
+        end: (b) => {
+          // 真实 res 允许直接写 statusCode（准入拒绝就是这么做的），这里同样认
+          if (!status) status = res.statusCode
+          payload = b ? JSON.parse(b) : null
+        },
       }
       await handler(req, res)
       return { status, payload, logs }
@@ -530,6 +539,63 @@ test('接口：POST 不带 JSON content-type 会被拒绝', async () => {
     const host = await startHost(home, {})
     const r = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: [] }, { 'content-type': 'text/plain' })
     assert.equal(r.status, 415)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('接口：connection 拒绝时透传状态码且不执行任何动作', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    let calls = 0
+    const host = await startHost(home, {}, {
+      connection: { requestRejection: () => { calls += 1; return 403 } },
+    })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['nope'] })
+    assert.equal(r.status, 403)
+    assert.equal(r.payload, null, '被拒时不该写回 JSON')
+    assert.equal(calls, 1)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('接口：connection 的 401 原样透传', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const host = await startHost(home, {}, { connection: { requestRejection: () => 401 } })
+    const r = await host.call('GET', '/auto-archive-cleaner/api/state')
+    assert.equal(r.status, 401)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('接口：connection 抛错时按 403 处理（失败即拒绝）', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const host = await startHost(home, {}, {
+      connection: { requestRejection: () => { throw new Error('boom') } },
+    })
+    const r = await host.call('GET', '/auto-archive-cleaner/api/state')
+    assert.equal(r.status, 403)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('接口：没有 connection 服务时只放行回环地址', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const host = await startHost(home, {}, { connection: null })
+    const loop = await host.call('GET', '/auto-archive-cleaner/api/state')
+    assert.equal(loop.status, 200, '回环应放行')
+    const lan = await host.call('GET', '/auto-archive-cleaner/api/state', undefined, undefined, '192.168.1.9')
+    assert.equal(lan.status, 403, '非回环应拒绝')
   } finally {
     cleanup(home)
   }

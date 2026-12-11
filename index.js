@@ -1047,10 +1047,37 @@ export function apply(ctx, rawConfig) {
   }
   let webServer
   try { webServer = ctx?.webServer ?? (typeof ctx?.get === 'function' ? ctx.get('webServer') : undefined) } catch { webServer = undefined }
+  // 准入校验：与宿主其它面板一致，先问 connection 服务放不放行（浏览器会话 / trusted authority），
+  // 免得 /auto-archive-cleaner 成了绕过鉴权的旁路。老宿主没有该服务时只放行回环地址。
+  const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+  const readConnection = () => {
+    let connection
+    try { connection = ctx?.connection ?? (typeof ctx?.get === 'function' ? ctx.get('connection') : undefined) } catch { connection = undefined }
+    return connection && typeof connection.requestRejection === 'function' ? connection : undefined
+  }
+  const admissionStatus = (req) => {
+    const connection = readConnection()
+    if (connection !== undefined) {
+      try {
+        const rejection = connection.requestRejection(req)
+        if (rejection === undefined || rejection === null) return undefined
+        const status = Number(rejection)
+        return Number.isFinite(status) && status >= 400 && status <= 599 ? status : 403
+      } catch { return 403 }
+    }
+    const address = req?.socket?.remoteAddress
+    return typeof address === 'string' && LOOPBACK_ADDRESSES.has(address) ? undefined : 403
+  }
   if (webServer && typeof webServer.register === 'function') {
     const registerRoutes = () => {
       const handler = async (req, res) => {
         try {
+          const rejected = admissionStatus(req)
+          if (rejected !== undefined) {
+            res.statusCode = rejected
+            res.end()
+            return
+          }
           const action = String(req.url ?? '').split('?')[0].replace(/\/+$/, '').split('/').pop()
           if (req.method === 'POST') {
             const type = String(req.headers['content-type'] || '')

@@ -10,13 +10,22 @@ const TOKEN = process.env.NPM_TOKEN
 if (!TOKEN) { console.error('missing NPM_TOKEN'); process.exit(2) }
 
 const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'))
-const files = ['package.json', 'index.js', 'cordis.patch.yml', 'README.md', 'README.en.md', 'LICENSE', 'icon.svg', 'docs/DETAIL.md']
+// 按 package.json 的 files 清单打包（以前这里是手写清单，漏了 client.js，
+// 导致 npm 上的包没有设置面板）。
+const files = Array.isArray(pkg.files) && pkg.files.length > 0
+  ? pkg.files
+  : ['index.js', 'client.js', 'cordis.patch.yml', 'README.md', 'README.en.md', 'LICENSE', 'icon.svg', 'docs/DETAIL.md']
 fs.mkdirSync(PKG, { recursive: true })
 for (const f of files) {
   const src = path.join(REPO, f)
   const dst = path.join(PKG, f)
-  fs.mkdirSync(path.dirname(dst), { recursive: true })
-  fs.copyFileSync(src, dst)
+  if (!fs.existsSync(src)) { console.error('missing file from package.json files: ' + f); process.exit(3) }
+  if (fs.statSync(src).isDirectory()) {
+    fs.cpSync(src, dst, { recursive: true })
+  } else {
+    fs.mkdirSync(path.dirname(dst), { recursive: true })
+    fs.copyFileSync(src, dst)
+  }
 }
 const tgzPath = path.join(STAGE, `${pkg.name}-${pkg.version}.tgz`)
 execFileSync('tar', ['-czf', tgzPath, '-C', STAGE, 'package'])
