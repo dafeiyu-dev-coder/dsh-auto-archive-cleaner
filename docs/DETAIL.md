@@ -42,6 +42,8 @@ DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日�
 | `dryRun` | `false` | `true` 时只写日志，不删任何文件 |
 | `protect` | 空 | 白名单：`ids` 按正则，`workspaces` 按路径字面量或标题正则 |
 | `runHoursStart` / `runHoursEnd` | `-1` | 定时清理的执行窗口，`-1` 表示全天 |
+| `protectActiveMinutes` | `5` | 删除前保护：会话目录这么多分钟内有写入就跳过本轮；`0` 关闭 |
+| `notifyWebhook` | 空 | 每轮有删除时向该地址 POST 一段 JSON 摘要；失败只记日志 |
 | `home` / `sessionsRoot` | 自动探测 | 多台机器或多数据目录时显式指定 |
 
 在 profile 的 `cordis.patch.yml` 里以同 id 覆盖即可，也可以在设置面板里改。
@@ -54,6 +56,7 @@ DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日�
 - 隔离区优先：`trashDays > 0` 时删除可恢复，过期才真删
 - 手动「立即清理」和「删除所选」需要点两次确认
 - 写注册表前做 mtime 守卫；跨进程有 `run.lock`，避免两个实例互抢
+- 删除前双保险：会话目录 `protectActiveMinutes` 分钟内有写入、或宿主给出的当前会话 id 命中，本轮一律跳过
 - 面板接口先过宿主 `connection.requestRejection(req)` 准入校验（浏览器会话 / trusted authority），
   没被放行直接按原状态码拒绝；宿主没有该服务时只放行回环地址（127.0.0.1 / ::1）
 - 任何异常只记日志，不影响 DSH 主体

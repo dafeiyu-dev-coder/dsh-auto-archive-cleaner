@@ -389,6 +389,35 @@ function addToRegistry(paths, ids) {
   return { changed: true, added }
 }
 
+/** 宿主若能给出当前会话 id（环境变量形式），删除时永不碰它；拿不到就返回空集合。 */
+function currentSessionIds() {
+  const out = new Set()
+  for (const key of ['DSH_SESSION_ID', 'DSH_CURRENT_SESSION', 'DSH_ACTIVE_SESSION']) {
+    const value = process.env[key]
+    if (typeof value === 'string' && value.trim() !== '') out.add(normalize(value.trim()))
+  }
+  return out
+}
+
+/** 把本轮摘要推到 Webhook；失败只记日志，绝不阻塞或影响清理结果。 */
+function fireWebhook(url, payload, logger) {
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url.trim())) return null
+  const controller = typeof AbortController === 'function' ? new AbortController() : null
+  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null
+  return Promise.resolve()
+    .then(() => fetch(url.trim(), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      ...(controller ? { signal: controller.signal } : {}),
+    }))
+    .then((res) => {
+      if (!res.ok) logger?.warn?.(`auto-archive-cleaner: Webhook 返回 ${res.status}`)
+    })
+    .catch((error) => logger?.warn?.(`auto-archive-cleaner: Webhook 推送失败：${error?.message ?? error}`))
+    .finally(() => { if (timer) clearTimeout(timer) })
+}
+
 function manualDelete(paths, ids, options, logger) {
   const dirs = scanSessions(paths)
   const deletedIds = []
@@ -430,7 +459,7 @@ function manualDelete(paths, ids, options, logger) {
     try {
       const st = readState(paths)
       const history = Array.isArray(st.history) ? st.history.slice() : []
-      history.push({ at: Date.now(), deleted, bytes, idle: 0, manual: true })
+      history.push({ at: Date.now(), deleted, bytes, idle: 0, manual: true, reasons: { manual: deleted }, ids: deletedIds.slice(0, 50) })
       writeState(paths, { ...st, history: history.slice(-20) }, logger)
     } catch {}
   }
@@ -643,7 +672,14 @@ function purgeTrash(paths, keepDays, logger) {
 }
 
 function cleanup(logger, options, paths) {
-  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB, autoArchiveDays } = options
+  const { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB, autoArchiveDays, protectActiveMinutes = 5, notifyWebhook = '' } = options
+  // 每轮按原因记账：面板据此解释「为什么没删」
+  const reasons = { active: 0, whitelist: 0, backoff: 0, orphan: 0, failed: 0 }
+  const details = []
+  const pushDetail = (id, action, reason, size = 0) => {
+    const info = workspaceIndex.get(id)
+    details.push({ id, action, reason, size, workspace: info ? (info.title || info.path || '') : '' })
+  }
   if (!existsSync(paths.registry)) {
     logger?.info?.(`auto-archive-cleaner: 本机没有 ${paths.registry}，跳过`)
     return
@@ -831,6 +867,12 @@ function cleanup(logger, options, paths) {
   }
   const protectedTargets = protect ? filterProtected(allTargets, protect, workspaceIndex) : allTargets
   const targets = protectedTargets
+  const keptIds = new Set(protectedTargets.map((t) => t.id))
+  for (const t of allTargets) {
+    if (keptIds.has(t.id)) continue
+    reasons.whitelist += 1
+    pushDetail(t.id, 'skip', '命中白名单')
+  }
   const skippedProtected = allTargets.length - protectedTargets.length
   if (skippedProtected > 0 && (targets.length > 0 || dryRun)) {
     logger?.info?.(`auto-archive-cleaner: ${skippedProtected} 个会话命中白名单，跳过`)
@@ -840,28 +882,31 @@ function cleanup(logger, options, paths) {
     if (ids.length > 0 && (newlySeen > 0 || dryRun)) {
       logger?.info?.(`auto-archive-cleaner: 新登记 ${newlySeen} 个，${ids.length - eligible.length} 个归档会话在宽限期内（${graceHours}h），暂不处理`)
     }
-    return
+    return { deleted: 0, bytes: 0, reasons, details }
   }
 
   const retryMap = { ...state.retry }
   const actionable = targets.filter((t) => !(Number(retryMap[t.id]) > now))
   const backingOff = targets.length - actionable.length
+  reasons.backoff = backingOff
   if (actionable.length === 0) {
     logger?.info?.(`auto-archive-cleaner: ${backingOff} 个会话上次删除失败，正在退避重试，稍后再试`)
-    return
+    return { deleted: 0, bytes: 0, reasons, details }
   }
 
   const limit = Number.isFinite(maxDeletesPerRun) && maxDeletesPerRun >= 0 ? Math.floor(maxDeletesPerRun) : 50
   if (limit === 0) {
     logger?.info?.(`auto-archive-cleaner: maxDeletesPerRun=0，本轮只观察，不删除（命中 ${actionable.length} 个）`)
-    for (const t of actionable) logger?.info?.(`auto-archive-cleaner: [观察] ${t.id}（${t.label}）`)
-    return
+    for (const t of actionable) {
+      logger?.info?.(`auto-archive-cleaner: [观察] ${t.id}（${t.label}）`)
+      pushDetail(t.id, 'skip', '只观察模式（maxDeletesPerRun=0）')
+    }
+    return { deleted: 0, bytes: 0, reasons, details }
   }
   const batch = actionable.slice(0, limit)
   if (actionable.length > batch.length) {
     logger?.info?.(`auto-archive-cleaner: 本轮命中 ${actionable.length} 个，按上限 ${limit} 个只处理前 ${batch.length} 个，剩下的下一轮继续`)
   }
-
   let deleted = 0
   let bytes = 0
   const deletedIds = []
@@ -871,6 +916,8 @@ function cleanup(logger, options, paths) {
   for (const target of batch) {
     const dir = dirs.get(target.id)
     if (dryRun) {
+      const size = dir ? dirSize(dir) : 0
+      pushDetail(target.id, 'delete', target.label, size)
       logger?.info?.(`auto-archive-cleaner: [dryRun] 将删除 ${target.id}（${target.label}）${dir ? ` ${dir}` : '（目录不存在）'}`)
       continue
     }
@@ -878,8 +925,24 @@ function cleanup(logger, options, paths) {
     // 目录在但里面没有会话日志：不是会话目录，不动它，但也不能每轮静默重试
     if (!findSessionLog(dir)) {
       retryAfter += 1
+      reasons.orphan += 1
       retryMap[target.id] = now + 30 * 60_000
       failed.push({ id: target.id, reason: '目录存在但没有会话日志' })
+      pushDetail(target.id, 'skip', '目录里没有会话日志')
+      continue
+    }
+    // 双保险一：刚被写过的会话本轮不动，避免删到正在使用的那条
+    const logMtime = sessionLogMtime(dir) || 0
+    if (protectActiveMinutes > 0 && logMtime > 0 && now - logMtime < protectActiveMinutes * 60_000) {
+      reasons.active += 1
+      pushDetail(target.id, 'skip', `最近 ${protectActiveMinutes} 分钟内有写入`)
+      continue
+    }
+    // 双保险二：宿主若能给出当前会话 id，就永不删它
+    const currentIds = currentSessionIds()
+    if (currentIds.has(normalize(target.id))) {
+      reasons.active += 1
+      pushDetail(target.id, 'skip', '当前正在使用的会话')
       continue
     }
     try {
@@ -891,10 +954,13 @@ function cleanup(logger, options, paths) {
       deletedIds.push(target.id)
       emptiedParents.add(dirname(dir))
       delete retryMap[target.id]
+      pushDetail(target.id, 'delete', target.label, size)
     } catch (error) {
       retryAfter += 1
+      reasons.failed += 1
       retryMap[target.id] = now + 30 * 60_000
       failed.push({ id: target.id, reason: String(error?.message ?? error) })
+      pushDetail(target.id, 'skip', '删除失败：' + String(error?.message ?? error))
     }
   }
 
@@ -905,7 +971,7 @@ function cleanup(logger, options, paths) {
     )
   }
 
-  if (dryRun) return
+  if (dryRun) return { deleted, bytes, reasons, details }
 
   let registry = { changed: false, reason: 'none' }
   try {
@@ -946,18 +1012,29 @@ function cleanup(logger, options, paths) {
   }
   const labelById = new Map(targets.map((x) => [x.id, x.label]))
   const idleDeleted = deletedIds.filter((id) => String(labelById.get(id) || '').startsWith('闲置')).length
+  const summary = {
+    at: Date.now(),
+    deleted,
+    bytes,
+    idle: idleDeleted,
+    reasons: { ...reasons },
+    ids: deletedIds.slice(0, 50),
+  }
   let history = Array.isArray(state.history) ? state.history.slice() : []
   if (deleted > 0) {
-    history.push({ at: Date.now(), deleted, bytes, idle: idleDeleted })
+    history.push(summary)
     history = history.slice(-20)
   }
   writeState(paths, { version: 1, seen: nextSeen, retry: nextRetry, pendingCleanup: nextPending, history }, logger)
+  const webhook = deleted > 0 ? fireWebhook(notifyWebhook, { ...summary, dryRun: false }, logger) : null
   logger?.info?.(
     `auto-archive-cleaner: 归档 ${ids.length} 个（宽限 ${graceHours}h）`
     + (idleEnabled ? ` + 闲置命中 ${idleIds.length} 个（${idleDays} 天）` : '，闲置关闭')
     + `，删除 ${deleted} 个（${formatSize(bytes)}，其中闲置 ${idleDeleted} 个），`
+    + `跳过 白名单 ${reasons.whitelist} / 活跃 ${reasons.active} / 退避 ${reasons.backoff} / 孤儿 ${reasons.orphan} / 失败 ${reasons.failed}，`
     + `注册表${registry.changed ? '已清理' : '未改动(' + registry.reason + ')'}，缓存 ${cached} 个`,
   )
+  return { deleted, bytes, reasons, details, summary, webhook }
 }
 
 export function apply(ctx, rawConfig) {
@@ -996,6 +1073,14 @@ export function apply(ctx, rawConfig) {
     ? Math.floor(config.maxDeletesPerRun)
     : 50
   const dryRun = config.dryRun === true
+  // 删除前双保险：N 分钟内有写入的会话本轮跳过；0 表示关闭
+  const protectActiveMinutes = Number.isFinite(config.protectActiveMinutes) && config.protectActiveMinutes >= 0
+    ? Math.min(1440, Math.floor(config.protectActiveMinutes))
+    : 5
+  // 可选：每轮有删除时推一个 JSON 摘要到这个地址
+  const notifyWebhook = typeof config.notifyWebhook === 'string' && /^https?:\/\//i.test(config.notifyWebhook.trim())
+    ? config.notifyWebhook.trim()
+    : ''
   const logger = ctx?.logger ?? console
   const paths = resolvePaths(config)
 
@@ -1026,6 +1111,8 @@ export function apply(ctx, rawConfig) {
     runHoursEnd,
     maxDeletesPerRun,
     dryRun,
+    protectActiveMinutes,
+    notifyWebhook,
     protect: protect && typeof protect === 'object'
       ? { ids: Array.isArray(protect.ids) ? protect.ids : [], workspaces: Array.isArray(protect.workspaces) ? protect.workspaces : [] }
       : { ids: [], workspaces: [] },
@@ -1087,7 +1174,12 @@ export function apply(ctx, rawConfig) {
             }
           }
           if (req.method === 'GET' && action === 'state') {
-            sendJson(res, 200, { ok: true, config: effectiveConfig, home: paths.home })
+            let lastSummary = null
+            try {
+              const history = readState(paths).history
+              if (Array.isArray(history) && history.length > 0) lastSummary = history[history.length - 1]
+            } catch {}
+            sendJson(res, 200, { ok: true, config: effectiveConfig, home: paths.home, lastSummary })
             return
           }
           if (req.method === 'POST' && (action === 'run' || action === 'preview')) {
@@ -1098,16 +1190,49 @@ export function apply(ctx, rawConfig) {
               sendJson(res, 409, { ok: false, error: '另一个实例正在清理，稍后再试' })
               return
             }
+            let result
             try {
-              cleanup(capture, {
+              result = cleanup(capture, {
                 graceHours, dryRun: action === 'preview',
                 idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB, autoArchiveDays,
+                protectActiveMinutes, notifyWebhook,
               }, paths)
             } finally {
               release()
             }
+            if (result?.webhook) { try { await result.webhook } catch {} }
             if (lines.length === 0) lines.push('本轮没有需要清理的会话')
-            sendJson(res, 200, { ok: true, logs: lines })
+            sendJson(res, 200, {
+              ok: true,
+              logs: lines,
+              dryRun: action === 'preview',
+              details: Array.isArray(result?.details) ? result.details : [],
+              reasons: result?.reasons ?? {},
+            })
+            return
+          }
+          if (req.method === 'POST' && action === 'notify-test') {
+            if (!notifyWebhook) {
+              sendJson(res, 400, { ok: false, error: '还没配置 notifyWebhook' })
+              return
+            }
+            let status = 0
+            try {
+              const controller = typeof AbortController === 'function' ? new AbortController() : null
+              const timer = controller ? setTimeout(() => controller.abort(), 5000) : null
+              const res2 = await fetch(notifyWebhook, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ test: true, at: Date.now(), plugin: 'dsh-auto-archive-cleaner' }),
+                ...(controller ? { signal: controller.signal } : {}),
+              })
+              if (timer) clearTimeout(timer)
+              status = res2.status
+            } catch (error) {
+              sendJson(res, 502, { ok: false, error: String(error?.message ?? error) })
+              return
+            }
+            sendJson(res, 200, { ok: true, status })
             return
           }
           if (req.method === 'POST' && action === 'config') {
@@ -1288,7 +1413,7 @@ export function apply(ctx, rawConfig) {
     try {
       release = acquireLock(paths, logger)
       if (!release) return
-      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB, autoArchiveDays }, paths)
+      cleanup(logger, { graceHours, dryRun, idleDays, idleIncludeActive, maxDeletesPerRun, keepRecent, protect, trashDays, maxTotalMB, maxTotalGB, minFreeGB, autoArchiveDays, protectActiveMinutes, notifyWebhook }, paths)
     } catch (error) {
       logger?.warn?.(`auto-archive-cleaner: ${error?.message ?? error}`)
     } finally {

@@ -52,7 +52,9 @@ async function runOnce(home, config) {
   const logs = []
   const mod = await loadPlugin()
   const ctx = { logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) }, effect: () => {} }
-  mod.apply(ctx, { home, startupDelaySeconds: 0, intervalMinutes: 600, ...config })
+  // 老用例造的都是“刚写出来”的目录；活动保护默认 5 分钟会把它们全挡住，所以这里默认关掉，
+  // 专门测保护的用例自己传 protectActiveMinutes。
+  mod.apply(ctx, { home, startupDelaySeconds: 0, intervalMinutes: 600, protectActiveMinutes: 0, ...config })
   await new Promise((r) => setTimeout(r, 350))
   return logs
 }
@@ -971,6 +973,120 @@ test('只观察模式也不会清理过期隔离区', async () => {
     writeRegistry(home, [])
     await runOnce(home, { trashDays: 7, maxDeletesPerRun: 0 })
     assert.equal(fs.existsSync(oldEntry), true, '只观察时不应删除过期条目')
+  } finally {
+    cleanup(home)
+  }
+})
+
+// ---------- 删除双保险 / 原因计数 / 明细 / Webhook ----------
+test('活动保护：5 分钟内有写入的会话本轮不删', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'act1')
+    writeRegistry(home, ['session-act1'])
+    writeState(home, { act1: Date.now() - 25 * 3_600_000 })
+    const host = await startHost(home, { graceHours: 0, protectActiveMinutes: 5 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.status, 200)
+    assert.equal(fs.existsSync(dir), true, '刚写过的会话不应被删')
+    assert.equal(r.payload.reasons.active, 1)
+    assert.ok(r.payload.details.some((d) => d.id === 'act1' && d.action === 'skip'), JSON.stringify(r.payload.details))
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('活动保护可关闭：protectActiveMinutes=0 时照常删', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'act2')
+    writeRegistry(home, ['session-act2'])
+    writeState(home, { act2: Date.now() - 25 * 3_600_000 })
+    const host = await startHost(home, { graceHours: 0, protectActiveMinutes: 0 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(fs.existsSync(dir), false)
+    assert.equal(r.payload.reasons.active, 0)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('白名单命中计入 reasons.whitelist', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'wl1')
+    writeRegistry(home, ['session-wl1'])
+    writeState(home, { wl1: Date.now() - 25 * 3_600_000 })
+    const host = await startHost(home, { graceHours: 0, protectActiveMinutes: 0, protect: { ids: ['wl1'] } })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(fs.existsSync(dir), true)
+    assert.equal(r.payload.reasons.whitelist, 1)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('history 记录 reasons 与 ids', async () => {
+  const home = makeHome()
+  try {
+    addSession(home, '--w--', 'h1')
+    writeRegistry(home, ['session-h1'])
+    writeState(home, { h1: Date.now() - 25 * 3_600_000 })
+    const host = await startHost(home, { graceHours: 0, protectActiveMinutes: 0 })
+    await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    const st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    const last = st.history[st.history.length - 1]
+    assert.equal(last.deleted, 1)
+    assert.deepEqual(last.ids, ['h1'])
+    assert.equal(typeof last.reasons, 'object')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('预览返回逐条明细', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'p1')
+    writeRegistry(home, ['session-p1'])
+    writeState(home, { p1: Date.now() - 25 * 3_600_000 })
+    const host = await startHost(home, { graceHours: 0, protectActiveMinutes: 0 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/preview', {})
+    assert.equal(r.payload.dryRun, true)
+    assert.ok(r.payload.details.some((d) => d.id === 'p1' && d.action === 'delete'), JSON.stringify(r.payload.details))
+    assert.ok(r.payload.details.every((d) => typeof d.reason === 'string'))
+    assert.equal(fs.existsSync(dir), true, '预览不能真删')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('Webhook 不可达不影响清理结果', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'wh1')
+    writeRegistry(home, ['session-wh1'])
+    writeState(home, { wh1: Date.now() - 25 * 3_600_000 })
+    const host = await startHost(home, { graceHours: 0, protectActiveMinutes: 0, notifyWebhook: 'http://127.0.0.1:9/hook' })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(fs.existsSync(dir), false, '清理必须照常完成')
+    assert.equal(r.payload.reasons.failed, 0)
+    assert.match(r.payload.logs.join('\n'), /Webhook/)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('老存档没有 reasons/ids 字段也能跑', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'oldst')
+    writeRegistry(home, ['session-oldst'])
+    writeState(home, { oldst: Date.now() - 25 * 3_600_000 })
+    const host = await startHost(home, { graceHours: 0, protectActiveMinutes: 0 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.status, 200)
+    assert.equal(fs.existsSync(dir), false)
   } finally {
     cleanup(home)
   }

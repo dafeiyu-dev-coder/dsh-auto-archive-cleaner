@@ -57,6 +57,7 @@ window.__ModuleLoader__.load({
       minFreeGB: [0, 1024],
       runHoursStart: [-1, 23],
       runHoursEnd: [-1, 23],
+      protectActiveMinutes: [0, 1440],
     }
 
     const NUMBERS = [
@@ -73,6 +74,7 @@ window.__ModuleLoader__.load({
       ['minFreeGB', '磁盘剩余下限（GB，0=关闭）'],
       ['runHoursStart', '执行窗口开始小时（-1=全天，需和结束小时都填）'],
       ['runHoursEnd', '执行窗口结束小时（-1=全天，需和开始小时都填）'],
+      ['protectActiveMinutes', '删除前保护：最近 N 分钟有写入就跳过（0=关闭）'],
     ]
 
     const SWITCHES = [
@@ -154,6 +156,9 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [confirmRun, setConfirmRun] = React.useState(false)
       const [confirmDelete, setConfirmDelete] = React.useState(false)
+      const [details, setDetails] = React.useState([])
+      const [reasons, setReasons] = React.useState({})
+      const [summary, setSummary] = React.useState(null)
 
       React.useEffect(() => {
         if (!confirmRun && !confirmDelete) return
@@ -181,6 +186,7 @@ window.__ModuleLoader__.load({
 
       const goApply = (j) => {
         setState({ loading: false, config: j.config, home: j.home || '', error: '' })
+        setSummary(j.lastSummary || null)
         setForm({
           ...j.config,
           protectIds: (j.config.protect && j.config.protect.ids ? j.config.protect.ids : []).join('\n'),
@@ -291,6 +297,7 @@ window.__ModuleLoader__.load({
             ids: lineToArray(form.protectIds),
             workspaces: lineToArray(form.protectWorkspaces),
           },
+          notifyWebhook: String(form.notifyWebhook || '').trim(),
         }
         for (const [key] of NUMBERS) {
           const [lo, hi] = LIMITS[key] || [0, Infinity]
@@ -323,7 +330,7 @@ window.__ModuleLoader__.load({
           .then((r) => r.json())
           .then((j) => {
             setBusy(false)
-            if (j && j.ok) { setLogs(j.logs || []); setStatus(action === 'preview' ? '已预览（没有删除）' : '已清理完成'); loadStats(); loadTrash(); loadCands(); loadHistory() }
+            if (j && j.ok) { setLogs(j.logs || []); setDetails(j.details || []); setReasons(j.reasons || {}); setStatus(action === 'preview' ? '已预览（没有删除）' : '已清理完成'); loadStats(); loadTrash(); loadCands(); loadHistory(); setTimeout(reloadState, 400) }
             else setStatus(`失败：${(j && j.error) || '未知错误'}`)
           })
           .catch((e) => { setBusy(false); setStatus(`失败：${String(e && e.message || e)}`) })
@@ -395,6 +402,9 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'grid', gap: 6 } },
               h('span', { style: C.label }, '白名单 · 工作区路径或标题（一行一个；路径按字面量、不区分大小写，标题可用正则）'),
               h('textarea', { style: C.area, value: form.protectWorkspaces, onChange: (e) => set('protectWorkspaces', e.target.value) })),
+            h('div', { style: { display: 'grid', gap: 6 } },
+              h('span', { style: C.label }, 'Webhook（可选：每轮有删除就 POST 一段 JSON 摘要，留空关闭）'),
+              h('input', { style: { ...C.area, minHeight: 0, height: 34 }, placeholder: 'https://example.com/hook', value: form.notifyWebhook || '', onChange: (e) => set('notifyWebhook', e.target.value) })),
             h('div', { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } },
               h('button', { style: C.btn, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
               h('button', {
@@ -419,7 +429,16 @@ window.__ModuleLoader__.load({
               style: { maxHeight: 180, overflow: 'auto', fontSize: 12, lineHeight: 1.5, margin: 0, padding: 10,
                 borderRadius: 8, background: 'color-mix(in srgb, currentColor 6%, transparent)' },
             }, logs.join('\n')) : null,
+            details.length > 0 ? h('div', { style: { display: 'grid', gap: 4, maxHeight: 180, overflow: 'auto', fontSize: 12 } },
+              ...details.slice(0, 30).map((d, i) => h('div', { style: C.hint, key: String(d.id) + '-' + i },
+                (d.action === 'delete' ? '删 · ' : '跳过 · ') + d.id + ' · ' + (d.workspace || '—') + (d.action === 'delete' ? ' · ' + fmtSize(d.size) : '') + ' · ' + d.reason))) : null,
           )),
+        summary ? h('div', { style: C.card },
+          h('div', { style: { display: 'grid', gap: 8 } },
+            h('div', { style: C.section }, '上一轮结果'),
+            h('div', { style: C.hint }, new Date(summary.at).toLocaleString() + ' · 删除 ' + summary.deleted + ' 个 · ' + fmtSize(summary.bytes)),
+            summary.reasons ? h('div', { style: C.hint }, '跳过：白名单 ' + (summary.reasons.whitelist || 0) + ' · 活跃 ' + (summary.reasons.active || 0) + ' · 退避 ' + (summary.reasons.backoff || 0) + ' · 孤儿 ' + (summary.reasons.orphan || 0) + ' · 失败 ' + (summary.reasons.failed || 0)) : null,
+          )) : null,
         history.length > 0 ? h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 8 } },
             h('div', { style: C.section }, '最近清理'),

@@ -1,6 +1,6 @@
 {
   "name": "dsh-auto-archive-cleaner",
-  "version": "1.10.14",
+  "version": "1.11.0",
   "description": "DSH 插件：定时检查已归档会话并在宽限期后彻底删除（会话目录 + 归档注册表 + 投影缓存），带 dryRun 与 24 小时后悔期。",
   "type": "module",
   "main": "index.js",
