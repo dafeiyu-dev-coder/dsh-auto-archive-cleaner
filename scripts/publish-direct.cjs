@@ -13,8 +13,8 @@ const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'))
 // 按 package.json 的 files 清单打包（以前这里是手写清单，漏了 client.js，
 // 导致 npm 上的包没有设置面板）。
 const files = Array.isArray(pkg.files) && pkg.files.length > 0
-  ? pkg.files
-  : ['index.js', 'client.js', 'cordis.patch.yml', 'README.md', 'README.en.md', 'LICENSE', 'icon.svg', 'docs/DETAIL.md']
+  ? ['package.json', ...pkg.files]
+  : ['package.json', 'index.js', 'client.js', 'cordis.patch.yml', 'README.md', 'README.en.md', 'LICENSE', 'icon.svg', 'docs/DETAIL.md']
 fs.mkdirSync(PKG, { recursive: true })
 for (const f of files) {
   const src = path.join(REPO, f)
