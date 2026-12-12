@@ -1091,3 +1091,142 @@ test('老存档没有 reasons/ids 字段也能跑', async () => {
     cleanup(home)
   }
 })
+
+// ---------- 审计修复回归（lastRun / kind / overLimit / currentSession / 手动保护 / webhook ids） ----------
+const http = require('node:http')
+
+test('只跳过不删除的一轮也会更新 lastRun 与 /state.lastSummary', async () => {
+  const home = makeHome()
+  try {
+    addSession(home, '--w--', 'onlyskip')
+    writeRegistry(home, ['session-onlyskip'])
+    writeState(home, { onlyskip: Date.now() - 25 * 3_600_000 })
+    const host = await startHost(home, { graceHours: 0, protectActiveMinutes: 5 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.payload.reasons.active, 1)
+    const st = await host.call('GET', '/auto-archive-cleaner/api/state')
+    assert.ok(st.payload.lastSummary, '应该有 lastSummary')
+    assert.equal(st.payload.lastSummary.deleted, 0)
+    assert.equal(st.payload.lastSummary.reasons.active, 1)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('手动删除不冒充自动结果', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'manual1')
+    const log = path.join(dir, 'session.v4.jsonl.zstd')
+    const old = new Date(Date.now() - 10 * 60_000)
+    fs.utimesSync(log, old, old)
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const del = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['manual1'] })
+    assert.equal(del.payload.deleted, 1)
+    const hist = await host.call('GET', '/auto-archive-cleaner/api/history')
+    assert.equal(hist.payload.history[hist.payload.history.length - 1].kind, 'manual')
+    const st = await host.call('GET', '/auto-archive-cleaner/api/state')
+    assert.equal(st.payload.lastSummary, null, '手动删除不该出现在自动 lastSummary 里')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('超过单轮上限的会话计入 overLimit 且有 defer 明细', async () => {
+  const home = makeHome()
+  try {
+    for (const id of ['ov1', 'ov2', 'ov3']) addSession(home, '--w--', id)
+    writeRegistry(home, ['session-ov1', 'session-ov2', 'session-ov3'])
+    writeState(home, {
+      ov1: Date.now() - 25 * 3_600_000,
+      ov2: Date.now() - 25 * 3_600_000,
+      ov3: Date.now() - 25 * 3_600_000,
+    })
+    const host = await startHost(home, { graceHours: 0, protectActiveMinutes: 0, maxDeletesPerRun: 1 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.payload.reasons.overLimit, 2)
+    assert.ok(r.payload.details.some((d) => d.action === 'defer'), JSON.stringify(r.payload.details))
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('当前会话与最近写入分开计数', async () => {
+  const home = makeHome()
+  try {
+    addSession(home, '--w--', 'cs1', 1)
+    writeRegistry(home, ['session-cs1'])
+    writeState(home, { cs1: Date.now() - 25 * 3_600_000 })
+    process.env.DSH_SESSION_ID = 'cs1'
+    const host = await startHost(home, { graceHours: 0, protectActiveMinutes: 0 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.payload.reasons.currentSession, 1, JSON.stringify(r))
+    assert.equal(r.payload.reasons.active, 0, JSON.stringify(r))
+    assert.equal(r.payload.deleted, 0, JSON.stringify(r))
+  } finally {
+    delete process.env.DSH_SESSION_ID
+    cleanup(home)
+  }
+})
+
+test('手动删除遵守 protectActiveMinutes', async () => {
+  const home = makeHome()
+  try {
+    addSession(home, '--w--', 'mp1')
+    writeRegistry(home, [])
+    const host = await startHost(home, { protectActiveMinutes: 5 })
+    const skipped = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['mp1'] })
+    assert.equal(skipped.payload.deleted, 0)
+    assert.equal(skipped.payload.skipped, 1)
+    const host2 = await startHost(home, { protectActiveMinutes: 0 })
+    const done = await host2.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['mp1'] })
+    assert.equal(done.payload.deleted, 1)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('Webhook 默认不带 ids，打开开关才带', async () => {
+  const home = makeHome()
+  const bodies = []
+  const server = http.createServer((req, res) => {
+    let raw = ''
+    req.on('data', (c) => { raw += c })
+    req.on('end', () => { bodies.push(raw); res.end('ok') })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  try {
+    addSession(home, '--w--', 'wh2')
+    writeRegistry(home, ['session-wh2'])
+    writeState(home, { wh2: Date.now() - 25 * 3_600_000 })
+    const host = await startHost(home, {
+      graceHours: 0, protectActiveMinutes: 0,
+      notifyWebhook: `http://127.0.0.1:${port}/hook`,
+    })
+    await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    await new Promise((r) => setTimeout(r, 400))
+    assert.equal(bodies.length, 1, '应该收到一次 webhook')
+    const payload = JSON.parse(bodies[0])
+    assert.equal('ids' in payload, false, '默认不该带 ids')
+    assert.equal(payload.deleted, 1)
+
+    addSession(home, '--w--', 'wh3')
+    writeRegistry(home, ['session-wh3'])
+    writeState(home, { wh3: Date.now() - 25 * 3_600_000 })
+    const host2 = await startHost(home, {
+      graceHours: 0, protectActiveMinutes: 0,
+      notifyWebhook: `http://127.0.0.1:${port}/hook`,
+      notifyWebhookIncludeIds: true,
+    })
+    await host2.call('POST', '/auto-archive-cleaner/api/run', {})
+    await new Promise((r) => setTimeout(r, 400))
+    assert.equal(bodies.length, 2)
+    assert.deepEqual(JSON.parse(bodies[1]).ids, ['wh3'])
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    cleanup(home)
+  }
+})
+

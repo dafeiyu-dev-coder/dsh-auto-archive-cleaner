@@ -44,6 +44,7 @@ DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日�
 | `runHoursStart` / `runHoursEnd` | `-1` | 定时清理的执行窗口，`-1` 表示全天 |
 | `protectActiveMinutes` | `5` | 删除前保护：会话目录这么多分钟内有写入就跳过本轮；`0` 关闭 |
 | `notifyWebhook` | 空 | 每轮有删除时向该地址 POST 一段 JSON 摘要；失败只记日志 |
+| `notifyWebhookIncludeIds` | `false` | 为 `true` 时摘要里附带被删会话 id（默认只发计数） |
 | `home` / `sessionsRoot` | 自动探测 | 多台机器或多数据目录时显式指定 |
 
 在 profile 的 `cordis.patch.yml` 里以同 id 覆盖即可，也可以在设置面板里改。

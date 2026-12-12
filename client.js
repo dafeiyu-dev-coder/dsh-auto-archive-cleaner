@@ -289,6 +289,8 @@ window.__ModuleLoader__.load({
       const save = () => {
         setBusy(true)
         setStatus('')
+        const hook = String(form.notifyWebhook || '').trim()
+        if (hook && !/^https?:\/\//i.test(hook)) { setBusy(false); setStatus('Webhook 必须以 http:// 或 https:// 开头'); return }
         const patch = {
           enabled: form.enabled === true,
           dryRun: form.dryRun === true,
@@ -297,7 +299,7 @@ window.__ModuleLoader__.load({
             ids: lineToArray(form.protectIds),
             workspaces: lineToArray(form.protectWorkspaces),
           },
-          notifyWebhook: String(form.notifyWebhook || '').trim(),
+          notifyWebhook: hook,
         }
         for (const [key] of NUMBERS) {
           const [lo, hi] = LIMITS[key] || [0, Infinity]
@@ -437,7 +439,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'grid', gap: 8 } },
             h('div', { style: C.section }, '上一轮结果'),
             h('div', { style: C.hint }, new Date(summary.at).toLocaleString() + ' · 删除 ' + summary.deleted + ' 个 · ' + fmtSize(summary.bytes)),
-            summary.reasons ? h('div', { style: C.hint }, '跳过：白名单 ' + (summary.reasons.whitelist || 0) + ' · 活跃 ' + (summary.reasons.active || 0) + ' · 退避 ' + (summary.reasons.backoff || 0) + ' · 孤儿 ' + (summary.reasons.orphan || 0) + ' · 失败 ' + (summary.reasons.failed || 0)) : null,
+            summary.reasons ? h('div', { style: C.hint }, '跳过：白名单 ' + (summary.reasons.whitelist || 0) + ' · 活跃 ' + (summary.reasons.active || 0) + ' · 当前会话 ' + (summary.reasons.currentSession || 0) + ' · 超限 ' + (summary.reasons.overLimit || 0) + ' · 退避 ' + (summary.reasons.backoff || 0) + ' · 孤儿 ' + (summary.reasons.orphan || 0) + ' · 失败 ' + (summary.reasons.failed || 0)) : null,
           )) : null,
         history.length > 0 ? h('div', { style: C.card },
           h('div', { style: { display: 'grid', gap: 8 } },
