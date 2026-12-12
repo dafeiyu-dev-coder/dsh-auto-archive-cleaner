@@ -81,6 +81,7 @@ window.__ModuleLoader__.load({
       ['enabled', '总开关（关闭后不再定时清理，手动按钮仍可用）', 'primary'],
       ['dryRun', 'dryRun（定时清理只看不删）', 'warn'],
       ['idleIncludeActive', '启用闲置删除（只作用于未归档会话）', 'danger'],
+      ['notifyWebhookIncludeIds', 'Webhook 摘要里附带被删会话 id（默认关，注意隐私）', 'warn'],
     ]
 
     function lineToArray(text) {
@@ -295,6 +296,7 @@ window.__ModuleLoader__.load({
           enabled: form.enabled === true,
           dryRun: form.dryRun === true,
           idleIncludeActive: form.idleIncludeActive === true,
+          notifyWebhookIncludeIds: form.notifyWebhookIncludeIds === true,
           protect: {
             ids: lineToArray(form.protectIds),
             workspaces: lineToArray(form.protectWorkspaces),
