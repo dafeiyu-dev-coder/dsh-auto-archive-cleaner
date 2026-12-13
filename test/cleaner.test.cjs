@@ -1230,3 +1230,27 @@ test('Webhook 默认不带 ids，打开开关才带', async () => {
   }
 })
 
+
+test('maxTotalMB 支持小数（不会被 floor 成 0 而静默关闭）', async () => {
+  const home = makeHome()
+  try {
+    const dirs = []
+    for (let i = 0; i < 4; i += 1) {
+      const dir = addSession(home, '--big--', `mb${i}`, i + 1)
+      const log = path.join(dir, 'session.v4.jsonl.zstd')
+      fs.writeFileSync(log, Buffer.alloc(200 * 1024))
+      const t = new Date(Date.now() - (i + 1) * 86_400_000)
+      fs.utimesSync(log, t, t)
+      dirs.push(dir)
+    }
+    writeRegistry(home, [])
+    const host = await startHost(home, { maxTotalMB: 0.3, protectActiveMinutes: 0, maxDeletesPerRun: 2 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    const left = dirs.filter((d) => fs.existsSync(d)).length
+    assert.equal(r.payload.deleted, 2, JSON.stringify(r.payload))
+    assert.equal(left, 2)
+    assert.equal(r.payload.reasons.overLimit, 1, '超出单轮上限的应计入 overLimit')
+  } finally {
+    cleanup(home)
+  }
+})
