@@ -1227,3 +1227,129 @@ test('maxTotalMB 支持小数（不会被 floor 成 0 而静默关闭）', async
     cleanup(home)
   }
 })
+
+// ---------- 1.11.5 回归：设置面板字段、白名单前缀、真实 DSH 会话 id 形态 ----------
+
+test('state 暴露 notifyWebhookIncludeIds（面板开关不会被保存成关）', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const on = await startHost(home, { notifyWebhookIncludeIds: true })
+    const r = await on.call('GET', '/auto-archive-cleaner/api/state')
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.config.notifyWebhookIncludeIds, true)
+    const off = await startHost(home, {})
+    const r2 = await off.call('GET', '/auto-archive-cleaner/api/state')
+    assert.equal(r2.payload.config.notifyWebhookIncludeIds, false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('白名单 ids 支持带 ^session- 前缀的正则（README 示例）', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'wlp1', 30)
+    writeRegistry(home, [])
+    await runOnce(home, { idleDays: 7, idleIncludeActive: true, protect: { ids: ['^session-wlp1$'] } })
+    assert.equal(fs.existsSync(dir), true, '^session-xxx 这种写法应该保护会话')
+  } finally {
+    cleanup(home)
+  }
+})
+
+function addRawSession(home, workspace, dirName, ageDays = 0) {
+  const dir = path.join(home, 'sessions', workspace, dirName)
+  fs.mkdirSync(dir, { recursive: true })
+  const log = path.join(dir, 'session.v4.jsonl.zstd')
+  fs.writeFileSync(log, Buffer.alloc(512))
+  if (ageDays > 0) {
+    const t = new Date(Date.now() - ageDays * 86_400_000)
+    fs.utimesSync(log, t, t)
+  }
+  return dir
+}
+
+test('裸 UUID 老会话：自动归档写原始 id，隔离区保留原目录名，恢复后原样挂回', async () => {
+  const home = makeHome()
+  try {
+    const mod = await loadPlugin()
+    const wsPath = 'D:\\rawws'
+    const wsDir = mod.__test.encodeWorkspaceDir(wsPath)
+    const id = '22222222-2222-4222-8222-222222222222'
+    const dir = addRawSession(home, wsDir, id, 30)
+    fs.mkdirSync(path.join(home, 'storages'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'storages', 'workspace.json'), JSON.stringify({
+      unit: { name: 'workspace', version: 2 },
+      global: { archivedSessionIds: [] },
+      tables: { workspaces: { w1: { path: wsPath, title: 'rawws', sessionIds: [id] } } },
+    }))
+    await runOnce(home, { autoArchiveDays: 7 })
+    let reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, [id], '应写裸 UUID，不能自行补 session-')
+
+    fs.writeFileSync(
+      path.join(home, 'auto-archive-cleaner', 'state.json'),
+      JSON.stringify({ version: 1, seen: { [id]: Date.now() - 25 * 3_600_000 }, retry: {} }),
+    )
+    await runOnce(home, { graceHours: 24, trashDays: 7 })
+    assert.equal(fs.existsSync(dir), false)
+    const trash = path.join(home, 'auto-archive-cleaner', 'trash')
+    const entries = fs.readdirSync(trash)
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].endsWith(`__${id}`), true, '隔离区条目名应保留原始目录名')
+
+    const res = mod.__test.restoreFromTrash({
+      sessions: path.join(home, 'sessions'),
+      trash,
+      registry: path.join(home, 'storages', 'workspace.json'),
+    }, entries[0])
+    assert.equal(res.ok, true, JSON.stringify(res))
+    assert.equal(res.id, id)
+    assert.equal(fs.existsSync(path.join(dir, 'session.v4.jsonl.zstd')), true)
+    reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.tables.workspaces.w1.sessionIds, [id])
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('旧版隔离区条目（id 被去掉 session- 前缀）恢复时按日志 header.id 还原', async () => {
+  const home = makeHome()
+  try {
+    const zlib = require('node:zlib')
+    if (typeof zlib.zstdCompressSync !== 'function') return
+    const mod = await loadPlugin()
+    writeRegistry(home, [])
+    const wsName = '--w--'
+    const trash = path.join(home, 'auto-archive-cleaner', 'trash')
+    const name = `1700000000000__h${Buffer.from(wsName).toString('hex')}__legacy1`
+    const entry = path.join(trash, name)
+    fs.mkdirSync(entry, { recursive: true })
+    const header = { type: 'session', version: 4, id: 'session-legacy1', createdAt: Date.now(), cwd: 'D:\\legacy' }
+    fs.writeFileSync(path.join(entry, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from(JSON.stringify(header) + '\n')))
+    const res = mod.__test.restoreFromTrash({
+      sessions: path.join(home, 'sessions'),
+      trash,
+      registry: path.join(home, 'storages', 'workspace.json'),
+    }, name)
+    assert.equal(res.ok, true, JSON.stringify(res))
+    assert.equal(res.id, 'session-legacy1')
+    assert.equal(fs.existsSync(path.join(home, 'sessions', wsName, 'session-legacy1', 'session.v4.jsonl.zstd')), true)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('encodeWorkspaceDir 与 DSH projectKey 对齐（~、连续分隔符、非 BMP、截断）', async () => {
+  const mod = await loadPlugin()
+  const enc = mod.__test.encodeWorkspaceDir
+  assert.equal(enc('D:\\插件'), '--D-~63D2~4EF6--')
+  assert.equal(enc('C:\\a\\\\b'), '--C-a-b--')
+  assert.equal(enc('C:\\a~b'), '--C-a~007Eb--')
+  assert.equal(enc('C:\\-x'), '--C--x--')
+  assert.equal(enc('C:\\😀'), '--C-~D83D~DE00--')
+  assert.equal(enc('///abc'), '--abc--')
+  assert.equal(enc('D:\\' + 'a'.repeat(300)), '--' + ('D-' + 'a'.repeat(249)) + '--')
+  assert.throws(() => enc(''))
+})

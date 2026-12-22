@@ -81,3 +81,13 @@ dsh plugin --profile <profile> add dsh-auto-archive-cleaner
 - 闲置规则不生效：确认 `idleIncludeActive: true`
 - 一直不删：检查宽限期（`state.json` 记录首次出现时间）和退避记录
 - 面板读不到配置：确认插件版本 ≥ 1.10.5（总开关关闭时接口仍在线）
+
+## 更新记录
+
+### 1.11.5
+
+- 自动归档写回 `archivedSessionIds`、隔离区命名/恢复、`reattachSession` 回填工作区 `sessionIds` 时都保留会话原始目录名（真实 DSH 里约九成老会话的 `header.id` 是裸 UUID），不再统一补 `session-` 前缀。
+- 旧版本生成的隔离区条目（id 已去前缀）恢复时读取 zstd 日志首行 `header.id` 还原原始 id；读不到时回退为条目里的 id。旧 prefixed 条目和新裸 UUID 条目都能放回正确目录并挂回原工作区。
+- `encodeWorkspaceDir` 直接对齐 DSH `projectKey(cwd)`：逐 UTF-16 code unit 转义（含 `~` 与非 BMP 字符）、连续分隔符折叠、去掉开头 `-`、251 字符截断。
+- `protect.ids` 同时匹配归一化 id 和带 `session-` 前缀的完整 id，README 示例 `^session-important` 现在生效。
+- `/state` 的 `config` 补上 `notifyWebhookIncludeIds`，设置面板打开该开关后保存不再被重置为关。
