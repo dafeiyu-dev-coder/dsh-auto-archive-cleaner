@@ -1353,3 +1353,179 @@ test('encodeWorkspaceDir 与 DSH projectKey 对齐（~、连续分隔符、非 B
   assert.equal(enc('D:\\' + 'a'.repeat(300)), '--' + ('D-' + 'a'.repeat(249)) + '--')
   assert.throws(() => enc(''))
 })
+
+// ---------- 1.11.6 回归：投影缓存沿用真实目录名、宽限期反馈、手动当前会话保护、白名单推断 ----------
+
+test('删除 session- 前缀会话会清掉同名投影缓存；缺目录时回退清两种历史文件名', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'pc1', 1)
+    writeRegistry(home, ['session-pc1'])
+    writeState(home, { pc1: Date.now() - 25 * 3_600_000 })
+    const cacheDir = path.join(home, 'storages', 'session_projcache', 'sessions')
+    fs.mkdirSync(cacheDir, { recursive: true })
+    fs.writeFileSync(path.join(cacheDir, 'session-pc1.json'), '{}')
+    fs.writeFileSync(path.join(cacheDir, 'pc1.json'), '{}') // 对照：不是这个会话的缓存
+    const host = await startHost(home, { graceHours: 24, protectActiveMinutes: 0 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.deleted, 1, JSON.stringify(r.payload))
+    assert.equal(fs.existsSync(dir), false)
+    assert.equal(fs.existsSync(path.join(cacheDir, 'session-pc1.json')), false, '应删掉真正的投影缓存')
+    assert.equal(fs.existsSync(path.join(cacheDir, 'pc1.json')), true, '不能顺手删另一个会话的裸 UUID 缓存')
+
+    // 目录已不在的归档会话（例如被宿主自己删掉）：两种历史文件名的缓存都要补清
+    writeRegistry(home, ['session-ghostpc'])
+    writeState(home, { ghostpc: Date.now() - 25 * 3_600_000 })
+    fs.writeFileSync(path.join(cacheDir, 'ghostpc.json'), '{}')
+    fs.writeFileSync(path.join(cacheDir, 'session-ghostpc.json'), '{}')
+    const r2 = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r2.status, 200)
+    assert.equal(fs.existsSync(path.join(cacheDir, 'ghostpc.json')), false)
+    assert.equal(fs.existsSync(path.join(cacheDir, 'session-ghostpc.json')), false)
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, [])
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('手动删除也会按真实目录名清掉同名投影缓存', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'pcm1')
+    const log = path.join(dir, 'session.v4.jsonl.zstd')
+    const old = new Date(Date.now() - 10 * 60_000)
+    fs.utimesSync(log, old, old)
+    writeRegistry(home, [])
+    const cacheDir = path.join(home, 'storages', 'session_projcache', 'sessions')
+    fs.mkdirSync(cacheDir, { recursive: true })
+    fs.writeFileSync(path.join(cacheDir, 'session-pcm1.json'), '{}')
+    fs.writeFileSync(path.join(cacheDir, 'pcm1.json'), '{}')
+    const host = await startHost(home, { protectActiveMinutes: 5 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['session-pcm1'] })
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.deleted, 1, JSON.stringify(r.payload))
+    assert.equal(r.payload.skippedCurrent, 0)
+    assert.equal(fs.existsSync(path.join(cacheDir, 'session-pcm1.json')), false)
+    assert.equal(fs.existsSync(path.join(cacheDir, 'pcm1.json')), true)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('手动删除跳过当前正在使用的会话并返回 skippedCurrent', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--cur--', 'curm1')
+    writeRegistry(home, ['session-curm1'])
+    const cacheDir = path.join(home, 'storages', 'session_projcache', 'sessions')
+    fs.mkdirSync(cacheDir, { recursive: true })
+    fs.writeFileSync(path.join(cacheDir, 'session-curm1.json'), '{}')
+    process.env.DSH_SESSION_ID = 'curm1'
+    const host = await startHost(home, { protectActiveMinutes: 0 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['curm1'] })
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.deleted, 0, JSON.stringify(r.payload))
+    assert.equal(r.payload.skippedCurrent, 1)
+    assert.equal(r.payload.skipped, 0)
+    assert.equal(fs.existsSync(dir), true, '当前会话目录不能被手动删除')
+    assert.equal(fs.existsSync(path.join(cacheDir, 'session-curm1.json')), true, '当前会话缓存也要保留')
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, ['session-curm1'], '注册表里的当前会话不能被移除')
+    assert.ok(r.logs.some((line) => line.includes('当前正在使用')), JSON.stringify(r.logs))
+  } finally {
+    delete process.env.DSH_SESSION_ID
+    cleanup(home)
+  }
+})
+
+test('取消归档后旧 seen 会被清掉，重新归档从新计时宽限期', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'reseed1', 30)
+    writeRegistry(home, [])
+    writeState(home, { reseed1: Date.now() - 25 * 3_600_000 })
+    await runOnce(home, { graceHours: 24 })
+    let st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.equal(st.seen.reseed1, undefined, '取消归档后旧的宽限计时应被清掉')
+    const before = Date.now()
+    writeRegistry(home, ['session-reseed1'])
+    await runOnce(home, { graceHours: 24 })
+    assert.equal(fs.existsSync(dir), true, '重新归档应重新计宽限期，不能沿用旧时间立刻删除')
+    st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.ok(st.seen.reseed1 >= before, `应重新登记 now，实际 ${st.seen.reseed1}`)
+    assert.equal(st.lastRun.inGrace, 1)
+    assert.equal(st.lastRun.nextDueAt, st.seen.reseed1 + 24 * 3_600_000)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('没有删除时 /run 与 /preview 都返回宽限数与下次到期时间，日志说明原因', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'graceinfo1')
+    writeRegistry(home, ['session-graceinfo1'])
+    const first = Date.now() - 3_600_000
+    const due = first + 24 * 3_600_000
+    writeState(home, { graceinfo1: first })
+    const host = await startHost(home, { graceHours: 24, protectActiveMinutes: 0 })
+    const pre = await host.call('POST', '/auto-archive-cleaner/api/preview', {})
+    assert.equal(pre.status, 200)
+    assert.equal(pre.payload.deleted, 0)
+    assert.equal(pre.payload.inGrace, 1, JSON.stringify(pre.payload))
+    assert.equal(pre.payload.nextDueAt, due)
+
+    const run = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(run.status, 200)
+    assert.equal(run.payload.deleted, 0, JSON.stringify(run.payload))
+    assert.equal(run.payload.inGrace, 1)
+    assert.equal(run.payload.nextDueAt, due)
+    assert.equal(fs.existsSync(dir), true)
+    assert.ok(run.payload.logs.some((line) => line.includes('宽限期内') && line.includes('到期')), JSON.stringify(run.payload.logs))
+
+    const st = await host.call('GET', '/auto-archive-cleaner/api/state')
+    assert.equal(st.payload.lastSummary.inGrace, 1)
+    assert.equal(st.payload.lastSummary.nextDueAt, due)
+  } finally {
+    cleanup(home)
+  }
+})
+
+function writeProjcache(home, fileName, cwd) {
+  const cacheDir = path.join(home, 'storages', 'session_projcache', 'sessions')
+  fs.mkdirSync(cacheDir, { recursive: true })
+  fs.writeFileSync(path.join(cacheDir, fileName), JSON.stringify({ version: 1, record: { identity: { cwd } } }))
+}
+
+test('自动归档也会按前缀投影缓存识别工作区白名单', async () => {
+  const home = makeHome()
+  try {
+    const wsPath = 'D:\\ProtectedAuto'
+    const dir = addSession(home, '--other--', 'wsauto1', 30)
+    writeRegistry(home, [])
+    writeProjcache(home, 'session-wsauto1.json', wsPath)
+    await runOnce(home, { autoArchiveDays: 7, protect: { workspaces: [wsPath] } })
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, [], '工作区白名单应阻止自动归档')
+    assert.equal(fs.existsSync(dir), true)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('已归档会话也能按前缀投影缓存被工作区白名单保护', async () => {
+  const home = makeHome()
+  try {
+    const wsPath = 'D:\\ProtectedArch'
+    const dir = addSession(home, '--other--', 'wsarch1')
+    writeRegistry(home, ['session-wsarch1'])
+    writeProjcache(home, 'session-wsarch1.json', wsPath)
+    writeState(home, { wsarch1: Date.now() - 25 * 3_600_000 })
+    await runOnce(home, { graceHours: 24, protect: { workspaces: [wsPath] } })
+    assert.equal(fs.existsSync(dir), true, '宽限期到了也应被工作区白名单保护')
+  } finally {
+    cleanup(home)
+  }
+})

@@ -18,6 +18,18 @@ window.__ModuleLoader__.load({
       while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1 }
       return v.toFixed(1) + ' ' + units[i]
     }
+    const fmtWhen = (ts) => {
+      const n = Number(ts)
+      return Number.isFinite(n) && n > 0 ? new Date(n).toLocaleString() : ''
+    }
+    const REASON_LABELS = {
+      whitelist: '白名单', active: '最近有写入', currentSession: '当前正在使用',
+      backoff: '退避重试中', orphan: '目录里没有会话日志', failed: '删除失败', overLimit: '超过单轮上限',
+    }
+    const describeReasons = (reasons) => Object.keys(REASON_LABELS)
+      .filter((key) => reasons && Number(reasons[key]) > 0)
+      .map((key) => `${REASON_LABELS[key]} ${Number(reasons[key])} 个`)
+      .join('、')
 
     const C = {
       card: { border: '1px solid var(--dsh-border, rgba(127,127,127,.25))', borderRadius: 10, padding: 16, display: 'grid', gap: 14,
@@ -167,7 +179,7 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [confirmRun, confirmDelete])
 
-      const reloadState = () => {
+      const reloadState = (attempt = 0) => {
         fetch(`${API}/state`, { credentials: 'same-origin' })
           .then((r) => r.json())
           .then((j) => {
@@ -176,12 +188,11 @@ window.__ModuleLoader__.load({
           })
           .catch(() => {
             // 插件重载瞬间可能 404，稍后再试几次
-            setTimeout(() => {
-              fetch(`${API}/state`, { credentials: 'same-origin' })
-                .then((r) => r.json())
-                .then((j) => { if (j && j.ok) goApply(j) })
-                .catch(() => {})
-            }, 1500)
+            if (attempt < 2) {
+              setTimeout(() => reloadState(attempt + 1), 1500)
+              return
+            }
+            setState({ loading: false, config: null, home: '', error: '无法读取插件状态（已自动重试）' })
           })
       }
 
@@ -246,7 +257,13 @@ window.__ModuleLoader__.load({
           .then((r) => r.json())
           .then((j) => {
             setBusy(false)
-            if (j && j.ok) { setStatus(`已删除 ${j.deleted} 个${j.skipped ? `（${j.skipped} 个正在写入，已跳过）` : ''}`); setPicked({}); setLogs(j.logs || []) }
+            if (j && j.ok) {
+              let msg = `已删除 ${j.deleted} 个`
+              if (j.skipped) msg += `（${j.skipped} 个最近有写入，已跳过）`
+              if (j.skippedCurrent) msg += `（${j.skippedCurrent} 个是当前正在使用的会话，已跳过）`
+              setStatus(msg)
+              setPicked({}); setLogs(j.logs || [])
+            }
             else setStatus(`删除失败：${(j && j.error) || '未知错误'}`)
             loadCands(); loadStats(); loadTrash(); loadHistory()
           })
@@ -334,7 +351,25 @@ window.__ModuleLoader__.load({
           .then((r) => r.json())
           .then((j) => {
             setBusy(false)
-            if (j && j.ok) { setLogs(j.logs || []); setDetails(j.details || []); setReasons(j.reasons || {}); setStatus(action === 'preview' ? '已预览（没有删除）' : '已清理完成'); loadStats(); loadTrash(); loadCands(); loadHistory(); setTimeout(reloadState, 400) }
+            if (j && j.ok) {
+              setLogs(j.logs || []); setDetails(j.details || []); setReasons(j.reasons || {})
+              const inGrace = Number(j.inGrace) || 0
+              const dueText = j.nextDueAt ? `，最早 ${fmtWhen(j.nextDueAt)} 到期` : ''
+              if (action === 'preview') {
+                const wouldDelete = (j.details || []).filter((d) => d.action === 'delete').length
+                if (wouldDelete > 0) setStatus(`已预览：${wouldDelete} 个会话满足清理条件${inGrace > 0 ? `，另有 ${inGrace} 个仍在宽限期内` : ''}；本轮没有删除`)
+                else if (inGrace > 0) setStatus(`已预览（没有删除）：${inGrace} 个归档会话仍在宽限期内${dueText}`)
+                else setStatus('已预览（没有删除）')
+              } else if ((Number(j.deleted) || 0) > 0) {
+                setStatus(`已清理完成：删除 ${j.deleted} 个（${fmtSize(j.bytes)}）`)
+              } else if (inGrace > 0) {
+                setStatus(`本次没有删除：${inGrace} 个归档会话仍在宽限期内${dueText}`)
+              } else {
+                const skipped = describeReasons(j.reasons)
+                setStatus(`本次没有删除：${skipped || (j.logs && j.logs[0]) || '当前没有满足清理条件的会话'}`)
+              }
+              loadStats(); loadTrash(); loadCands(); loadHistory(); setTimeout(reloadState, 400)
+            }
             else setStatus(`失败：${(j && j.error) || '未知错误'}`)
           })
           .catch((e) => { setBusy(false); setStatus(`失败：${String(e && e.message || e)}`) })
@@ -428,7 +463,7 @@ window.__ModuleLoader__.load({
                 },
               }, confirmRun ? '确认清理' : '立即清理')),
             h('div', { style: C.hint }, '「预览一次」永远不删；「立即清理」无视 dryRun 直接删；手动删除不看白名单。'),
-            status ? h('div', { className: 'aac-status', style: status.startsWith('已') ? C.ok : C.bad }, status) : null,
+            status ? h('div', { className: 'aac-status', style: status.startsWith('已') || status.startsWith('本次没有删除') ? C.ok : C.bad }, status) : null,
             logs.length > 0 ? h('pre', {
               style: { maxHeight: 180, overflow: 'auto', fontSize: 12, lineHeight: 1.5, margin: 0, padding: 10,
                 borderRadius: 8, background: 'color-mix(in srgb, currentColor 6%, transparent)' },
@@ -441,6 +476,8 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'grid', gap: 8 } },
             h('div', { style: C.section }, '上一轮结果'),
             h('div', { style: C.hint }, new Date(summary.at).toLocaleString() + ' · 删除 ' + summary.deleted + ' 个 · ' + fmtSize(summary.bytes)),
+            summary.inGrace > 0 ? h('div', { style: C.hint },
+              `宽限期内 ${summary.inGrace} 个${summary.nextDueAt ? ` · 最早 ${fmtWhen(summary.nextDueAt)} 到期` : ''}（宽限期是安全机制，立即清理不会绕过）`) : null,
             summary.reasons ? h('div', { style: C.hint }, '跳过：白名单 ' + (summary.reasons.whitelist || 0) + ' · 活跃 ' + (summary.reasons.active || 0) + ' · 当前会话 ' + (summary.reasons.currentSession || 0) + ' · 超限 ' + (summary.reasons.overLimit || 0) + ' · 退避 ' + (summary.reasons.backoff || 0) + ' · 孤儿 ' + (summary.reasons.orphan || 0) + ' · 失败 ' + (summary.reasons.failed || 0)) : null,
           )) : null,
         history.length > 0 ? h('div', { style: C.card },

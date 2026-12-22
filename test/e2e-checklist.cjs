@@ -399,6 +399,75 @@ async function main() {
     return '409 生效'
   })
 
+  // ---------- 17. 1.11.6 回归 ----------
+  await check('未到期的归档会话：/run 与 /preview 返回宽限数和下次到期时间', async () => {
+    const home11 = makeHome()
+    try {
+      const dir = addSession(home11, '--w--', 'e2egrace')
+      writeRegistry(home11, ['session-e2egrace'])
+      const first = Date.now() - H
+      const due = first + 24 * H
+      writeState(home11, { e2egrace: first })
+      const host15 = await startHost(home11, { graceHours: 24, protectActiveMinutes: 0 })
+      const pre = await host15.call('POST', 'preview', {})
+      assert(pre.payload.inGrace === 1 && pre.payload.nextDueAt === due, `preview 宽限字段不对：${JSON.stringify(pre.payload)}`)
+      const r = await host15.call('POST', 'run', {})
+      assert(r.payload.deleted === 0 && r.payload.inGrace === 1 && r.payload.nextDueAt === due, `run 宽限字段不对：${JSON.stringify(r.payload)}`)
+      assert(r.payload.logs.some((m) => m.includes('宽限期内') && m.includes('到期')), 'run 日志应解释宽限期')
+      assert(fs.existsSync(dir), '宽限期内不能删除')
+      const st = await host15.call('GET', 'state')
+      assert(st.payload.lastSummary.inGrace === 1 && st.payload.lastSummary.nextDueAt === due, 'lastSummary 应记住宽限字段')
+      return `inGrace=1，nextDueAt=${new Date(due).toLocaleString()}`
+    } finally {
+      fs.rmSync(home11, { recursive: true, force: true })
+    }
+  })
+
+  await check('前缀投影缓存：阻止自动归档，删除时按真实文件名清理', async () => {
+    const home12 = makeHome()
+    try {
+      const wsPath = 'D:\\Proj\\Protected'
+      const dir = addSession(home12, '--other--', 'e2epref', 30 * D)
+      writeRegistry(home12, [])
+      const cacheDir = path.join(home12, 'storages', 'session_projcache', 'sessions')
+      fs.mkdirSync(cacheDir, { recursive: true })
+      fs.writeFileSync(path.join(cacheDir, 'session-e2epref.json'), JSON.stringify({ version: 1, record: { identity: { cwd: wsPath } } }))
+      const host16 = await startHost(home12, { autoArchiveDays: 7, protect: { workspaces: [wsPath] }, protectActiveMinutes: 0 })
+      await host16.call('POST', 'run', {})
+      let reg = JSON.parse(fs.readFileSync(path.join(home12, 'storages', 'workspace.json'), 'utf8'))
+      assert(reg.global.archivedSessionIds.length === 0, '工作区白名单应阻止自动归档')
+      assert(fs.existsSync(dir), '自动归档被阻止后目录应保留')
+
+      writeRegistry(home12, ['session-e2epref'])
+      writeState(home12, { e2epref: Date.now() - 25 * H })
+      const host17 = await startHost(home12, { graceHours: 24, protectActiveMinutes: 0 })
+      const r = await host17.call('POST', 'run', {})
+      assert(r.payload.deleted === 1, `应删除 1 个：${JSON.stringify(r.payload)}`)
+      assert(!fs.existsSync(dir), '目录应删除')
+      assert(!fs.existsSync(path.join(cacheDir, 'session-e2epref.json')), '同名投影缓存应删除')
+      return '白名单命中 + 缓存按真实文件名清理'
+    } finally {
+      fs.rmSync(home12, { recursive: true, force: true })
+    }
+  })
+
+  await check('手动删除跳过当前会话并返回 skippedCurrent', async () => {
+    const home13 = makeHome()
+    try {
+      const dir = addSession(home13, '--cur--', 'e2ecur')
+      writeRegistry(home13, ['session-e2ecur'])
+      process.env.DSH_SESSION_ID = 'e2ecur'
+      const host18 = await startHost(home13, { protectActiveMinutes: 0 })
+      const r = await host18.call('POST', 'delete', { ids: ['e2ecur'] })
+      assert(r.status === 200 && r.payload.deleted === 0 && r.payload.skippedCurrent === 1, `应跳过当前会话：${JSON.stringify(r.payload)}`)
+      assert(fs.existsSync(dir), '当前会话目录应保留')
+      return 'skippedCurrent=1，目录保留'
+    } finally {
+      delete process.env.DSH_SESSION_ID
+      fs.rmSync(home13, { recursive: true, force: true })
+    }
+  })
+
   // ---------- 收尾 ----------
   fs.rmSync(home, { recursive: true, force: true })
 
