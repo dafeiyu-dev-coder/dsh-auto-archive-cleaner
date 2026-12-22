@@ -92,17 +92,63 @@ function StatsStrip({ ctrl }) {
     }) : null)
 }
 
+// 数字输入草稿分类：只有完整且有限的数字写法才写回表单。
+// "0."、"1."、""、"-"、"." 等仍是可继续输入的中间态，保留在草稿里，不触发数值归一化。
+const NUMBER_COMPLETE_RE = /^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/
+function classifyNumberDraft(text) {
+  const s = String(text == null ? '' : text).trim()
+  if (s === '' || s === '-' || s === '+' || s === '.' || s === '-.' || s === '+.') {
+    return { kind: 'partial', text: s }
+  }
+  if (NUMBER_COMPLETE_RE.test(s)) {
+    const value = Number(s)
+    if (Number.isFinite(value)) return { kind: 'number', value, text: s }
+    return { kind: 'invalid', text: s }
+  }
+  if (/^-?\d+\.$/.test(s) || /[eE][+-]?$/.test(s)) return { kind: 'partial', text: s }
+  return { kind: 'invalid', text: s }
+}
+
 function NumberField({ ctrl, fieldKey, label, hint }) {
   const limit = LIMITS[fieldKey] || [0, Infinity]
-  const lo = limit[0]
-  const hi = limit[1]
   const integer = limit[2] === true
   const value = ctrl.form[fieldKey]
+  const shown = value === undefined || value === null ? '' : String(value)
+  const [draft, setDraft] = React.useState(shown)
+  // 外部改动（步进、放弃修改、服务端回填、保存归一化）后同步草稿；
+  // formEpoch 在外部整体替换表单时递增，即使数值没变（例如草稿是 "5." 时丢弃修改）也会重置草稿。
+  // 编辑中的中间态不会改表单，所以不会被此 effect 覆盖。
+  React.useEffect(() => { setDraft(shown) }, [shown, ctrl.formEpoch])
   const adjust = (delta) => {
     ctrl.updateForm((prev) => {
       const cur = typeof prev[fieldKey] === 'number' && Number.isFinite(prev[fieldKey]) ? prev[fieldKey] : 0
-      return { [fieldKey]: cur + delta }
+      return { ...prev, [fieldKey]: cur + delta }
     })
+  }
+  const onChange = (e) => {
+    const text = e.target.value
+    setDraft(text)
+    const parsed = classifyNumberDraft(text)
+    if (parsed.kind === 'number') ctrl.updateForm({ [fieldKey]: parsed.value })
+  }
+  const onBlur = () => {
+    const parsed = classifyNumberDraft(draft)
+    if (parsed.kind === 'number') {
+      if (value !== parsed.value) ctrl.updateForm({ [fieldKey]: parsed.value })
+      setDraft(String(parsed.value))
+    } else if (/^-?\d+\.$/.test(draft.trim())) {
+      // "2." 输入到一半时保留尾点；失焦时按完整数字归一化为 "2"。
+      const loose = Number(draft.trim())
+      if (value !== loose) ctrl.updateForm({ [fieldKey]: loose })
+      setDraft(String(loose))
+    } else if (parsed.kind === 'partial') {
+      // 空、负号、小数点等未完成输入：失焦后恢复为最近一次已提交的值。
+      setDraft(shown)
+    } else {
+      // 明显非法的文本交给表单校验报错（整数字段/范围/有限数字语义与之前一致）。
+      ctrl.updateForm({ [fieldKey]: parsed.text })
+      setDraft(parsed.text)
+    }
   }
   return h('div', { className: 'aac-field aac-number', key: fieldKey },
     h('span', { className: 'aac-field__label' }, label),
@@ -112,18 +158,12 @@ function NumberField({ ctrl, fieldKey, label, hint }) {
         disabled: ctrl.formLocked, onClick: () => adjust(-1),
       }, '−'),
       h('input', {
-        className: 'aac-input aac-number__input', type: 'number', min: lo, max: hi, step: integer ? 1 : 'any',
+        className: 'aac-input aac-number__input', type: 'text',
+        inputMode: integer ? 'numeric' : 'decimal', autoComplete: 'off',
         'aria-label': label, disabled: ctrl.formLocked,
-        value: value === undefined || value === null ? '' : value,
-        onChange: (e) => {
-          const text = e.target.value
-          if (text === '' || text === '-' || text === '.') {
-            ctrl.updateForm({ [fieldKey]: text })
-            return
-          }
-          const raw = Number(text)
-          ctrl.updateForm({ [fieldKey]: Number.isFinite(raw) ? raw : text })
-        },
+        value: draft,
+        onChange,
+        onBlur,
       }),
       h('button', {
         className: 'aac-step', type: 'button', 'aria-label': `${label} 增加`,

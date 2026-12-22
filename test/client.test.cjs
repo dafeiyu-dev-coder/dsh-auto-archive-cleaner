@@ -268,8 +268,8 @@ test('手动清理支持按体积排序：默认最旧在前，切换请求带 s
   assert.match(allSources, /setCandSort\(wanted\)/);
   assert.match(allSources, /const changeCandSort = \(sort\) => \{/);
   assert.match(allSources, /if \(anyBusy \|\| sort === candSort \|\| !CAND_SORT_OPTIONS\.some/);
-  assert.match(allSources, /const loadCands = async \(sort, keepPicked = false\) => \{/);
-  // 排序切换必须保留全部勾选：被选会话可能不在新排序的前 100 条里，不能在 loadCands 成功后被裁掉。
+  assert.match(allSources, /const loadCands = async \(sort, keepPicked = true\) => \{/);
+  // 所有刷新默认保留全部勾选：被选会话可能不在新排序的前 100 条里，不能在 loadCands 成功后被裁掉。
   assert.match(allSources, /if \(!keepPicked\) setPicked\(\(prev\) => \{/);
   assert.match(allSources, /dismissConfirm\(\)\s*\n\s*loadCands\(sort, true\)/);
   assert.match(allSources, /const hiddenSelectedCount = ctrl\.selectedIds\.filter\(\(id\) => !visibleIds\.has\(id\)\)\.length/);
@@ -414,4 +414,292 @@ test('format 纯函数保持单位、原因与失败列表文案', () => {
   assert.equal(f.formatFailureList([]), '');
   assert.equal(f.formatFailureList(['a', { name: 'b', error: 'bad' }, { id: 'c', reason: 'why' }, { name: 'd' }, { error: 'e' }, { name: 'f', error: 'last' }]),
     '（a；b：bad；c：why；d…）');
+});
+
+// 极简 hooks 运行时：让依赖 React 的客户端函数能在 node:test 里真实执行状态流转。
+function createHooks() {
+  const slots = [];
+  let cursor = 0;
+  const React = {
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = { value: typeof initial === 'function' ? initial() : initial };
+      const slot = slots[i];
+      return [slot.value, (next) => {
+        slot.value = typeof next === 'function' ? next(slot.value) : next;
+      }];
+    },
+    useEffect(fn, deps) {
+      const i = cursor++;
+      const prev = slots[i];
+      const changed = !prev || !prev.deps || !Array.isArray(deps) || deps.length !== prev.deps.length
+        || deps.some((dep, j) => !Object.is(dep, prev.deps[j]));
+      if (changed) {
+        if (prev && typeof prev.cleanup === 'function') prev.cleanup();
+        slots[i] = { deps, fn, pending: true, cleanup: null };
+      }
+    },
+    useRef(initial) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = { current: initial };
+      return slots[i];
+    },
+  };
+  function render(component, props) {
+    let tree = null;
+    for (let pass = 0; pass < 8; pass += 1) {
+      cursor = 0;
+      tree = component(props);
+      const pending = slots.filter((slot) => slot && slot.pending);
+      if (pending.length === 0) break;
+      for (const slot of pending) {
+        slot.pending = false;
+        const result = slot.fn();
+        slot.cleanup = typeof result === 'function' ? result : null;
+      }
+    }
+    return tree;
+  }
+  return { React, render };
+}
+
+function loadNumberField() {
+  const model = loadPure('form-model.js', ['LIMITS']);
+  const hooks = createHooks();
+  const sandbox = {
+    URL,
+    React: hooks.React,
+    LIMITS: model.LIMITS,
+    h: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    read(path.join(SRC_DIR, 'views.js')) + '\n;globalThis.__aac = { NumberField, classifyNumberDraft };',
+    sandbox,
+    { filename: 'views.js' }
+  );
+  const { NumberField, classifyNumberDraft } = sandbox.__aac;
+  function field(ctrl, fieldKey) {
+    const tree = hooks.render(NumberField, { ctrl, fieldKey, label: '值', hint: '' });
+    return {
+      input: findNode(tree, (node) => node.type === 'input'),
+      minus: findNode(tree, (node) => node.type === 'button' && node.props['aria-label'] === '值 减少'),
+      plus: findNode(tree, (node) => node.type === 'button' && node.props['aria-label'] === '值 增加'),
+    };
+  }
+  return { classifyNumberDraft, field };
+}
+
+function numberFieldCtrl(initial) {
+  return {
+    form: { ...initial },
+    formEpoch: 0,
+    formLocked: false,
+    updateForm(updater) {
+      this.form = typeof updater === 'function' ? updater(this.form) : { ...this.form, ...updater };
+    },
+  };
+}
+
+test('NumberField 草稿：支持 "0."→"0.5"、空/负号中间态，失焦与外部重置同步，整数字段语义不变', () => {
+  const nf = loadNumberField();
+  const m = loadPure('form-model.js', ['NUM_DEFAULTS', 'validateForm']);
+
+  // "0." 是中间态，不得被 Number() 归一化成 0 或把输入框清空。
+  const ctrl = numberFieldCtrl({ maxTotalMB: 500, intervalMinutes: 5, dryRun: true });
+  let view = nf.field(ctrl, 'maxTotalMB');
+  view.input.props.onChange({ target: { value: '0.' } });
+  view = nf.field(ctrl, 'maxTotalMB');
+  assert.equal(view.input.props.value, '0.');
+  assert.equal(ctrl.form.maxTotalMB, 500, '未完成的 "0." 不应改写表单数值');
+  view.input.props.onChange({ target: { value: '0.5' } });
+  view = nf.field(ctrl, 'maxTotalMB');
+  assert.equal(view.input.props.value, '0.5');
+  assert.equal(ctrl.form.maxTotalMB, 0.5);
+  assert.equal(ctrl.form.intervalMinutes, 5, '输入小数不得清掉其它字段');
+  assert.equal(ctrl.form.dryRun, true);
+
+  // 空串与负号也是中间态，失焦后回到最近一次已提交的值。
+  const hours = numberFieldCtrl({ runHoursStart: 3, dryRun: true });
+  let hview = nf.field(hours, 'runHoursStart');
+  hview.input.props.onChange({ target: { value: '-' } });
+  hview = nf.field(hours, 'runHoursStart');
+  assert.equal(hview.input.props.value, '-');
+  assert.equal(hours.form.runHoursStart, 3);
+  hview.input.props.onChange({ target: { value: '-1' } });
+  hview = nf.field(hours, 'runHoursStart');
+  assert.equal(hview.input.props.value, '-1');
+  assert.equal(hours.form.runHoursStart, -1);
+  hview.input.props.onChange({ target: { value: '' } });
+  hview = nf.field(hours, 'runHoursStart');
+  assert.equal(hview.input.props.value, '');
+  assert.equal(hours.form.runHoursStart, -1);
+  hview.input.props.onBlur();
+  hview = nf.field(hours, 'runHoursStart');
+  assert.equal(hview.input.props.value, '-1');
+  assert.equal(hours.form.runHoursStart, -1);
+
+  // 尾点草稿失焦后归一化。
+  hview.input.props.onChange({ target: { value: '2.' } });
+  hview = nf.field(hours, 'runHoursStart');
+  assert.equal(hview.input.props.value, '2.');
+  assert.equal(hours.form.runHoursStart, -1, '尾点仍是编辑中间态，提交前不改写表单');
+  hview.input.props.onBlur();
+  hview = nf.field(hours, 'runHoursStart');
+  assert.equal(hview.input.props.value, '2');
+  assert.equal(hours.form.runHoursStart, 2);
+
+  // 外部整体替换表单：即使数值没变（草稿 "5." 时丢弃修改），formEpoch 递增也会重置草稿。
+  const ext = numberFieldCtrl({ intervalMinutes: 5 });
+  let eview = nf.field(ext, 'intervalMinutes');
+  eview.input.props.onChange({ target: { value: '5.' } });
+  eview = nf.field(ext, 'intervalMinutes');
+  assert.equal(eview.input.props.value, '5.');
+  ext.form = { ...ext.form };
+  ext.formEpoch += 1;
+  eview = nf.field(ext, 'intervalMinutes');
+  assert.equal(eview.input.props.value, '5');
+  ext.updateForm({ intervalMinutes: 30 });
+  eview = nf.field(ext, 'intervalMinutes');
+  assert.equal(eview.input.props.value, '30');
+
+  // 整数字段仍拒绝小数：NumberField 不静默取整，由 validateForm 报错阻止保存。
+  const intCtrl = numberFieldCtrl({ maxDeletesPerRun: 3 });
+  const iview = nf.field(intCtrl, 'maxDeletesPerRun');
+  iview.input.props.onChange({ target: { value: '1.5' } });
+  assert.equal(intCtrl.form.maxDeletesPerRun, 1.5);
+  const bad = m.validateForm({ ...m.NUM_DEFAULTS, enabled: true, protectIds: '', protectTitles: '', protectWorkspaces: '', notifyWebhook: '', maxDeletesPerRun: intCtrl.form.maxDeletesPerRun });
+  assert.ok(bad.errors.some((text) => text.includes('单轮最多删（0=只看不删） 必须是整数')));
+});
+
+test('NumberField 步进 +/- 只改目标字段，不清空其它配置', () => {
+  const nf = loadNumberField();
+  const ctrl = numberFieldCtrl({ intervalMinutes: 5, dryRun: true, protectIds: 'abc', runHoursStart: 1 });
+  let view = nf.field(ctrl, 'intervalMinutes');
+  assert.equal(view.input.props.type, 'text', '小数草稿需要文本输入承载中间态');
+  view.plus.props.onClick();
+  assert.deepEqual(plain(ctrl.form), { intervalMinutes: 6, dryRun: true, protectIds: 'abc', runHoursStart: 1 });
+  view = nf.field(ctrl, 'intervalMinutes');
+  assert.equal(view.input.props.value, '6');
+  view.minus.props.onClick();
+  assert.deepEqual(plain(ctrl.form), { intervalMinutes: 5, dryRun: true, protectIds: 'abc', runHoursStart: 1 });
+  view = nf.field(ctrl, 'intervalMinutes');
+  assert.equal(view.input.props.value, '5');
+});
+
+function createControllerHarness() {
+  const model = loadPure('form-model.js', ['formFromConfig', 'validateForm', 'readPlanned']);
+  const hooks = createHooks();
+  const world = {
+    config: {
+      enabled: true, dryRun: true, idleIncludeActive: false, notifyWebhookIncludeIds: false,
+      intervalMinutes: 10, trashDays: 7, maxDeletesPerRun: 5,
+      protect: { ids: [], titles: [], workspaces: [] }, notifyWebhook: '',
+    },
+    candidates: [{ id: 'a', name: 'a', size: 1 }, { id: 'b', name: 'b', size: 2 }],
+    posts: [],
+    writeConfig: false,
+  };
+  const sandbox = {
+    URL, console, React: hooks.React,
+    formFromConfig: model.formFromConfig, validateForm: model.validateForm, readPlanned: model.readPlanned,
+    fmtSize: (bytes) => `${bytes} B`, fmtWhen: () => '', describeReasons: () => '', formatFailureList: () => '',
+    errText: (error) => String((error && error.message) || error || '未知错误'),
+    httpError: (result) => `HTTP ${result.status}`,
+    delay: async () => {},
+    setTimeout: (fn) => { fn(); return 1; }, clearTimeout: () => {},
+    getJson: async (url) => {
+      if (url === '/state') return { config: { ...world.config }, home: 'C:/home', lastSummary: null, configErrors: [] };
+      if (url === '/candidates?sort=age-desc') return { items: world.candidates };
+      if (url === '/trash') return { items: [], totalItems: 0, totalBytes: 0 };
+      if (url === '/stats') return {};
+      if (url === '/history') return { history: [] };
+      throw new Error('unexpected GET ' + url);
+    },
+    postJson: async (url, body) => {
+      world.posts.push({ url, body });
+      if (url === '/delete') return { httpOk: true, status: 200, data: { ok: true, deleted: 1, bytes: 5, logs: [] } };
+      if (url === '/config') {
+        if (world.writeConfig) world.config = { ...world.config, ...body };
+        // 模拟配置热重载窗口内 /state 仍返回旧配置：不立刻刷新 world.config。
+        return { httpOk: true, status: 200, data: { ok: true } };
+      }
+      throw new Error('unexpected POST ' + url);
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    ['format.js', 'form-model.js', 'controller.js'].map((name) => read(path.join(SRC_DIR, name))).join('\n')
+      + '\n;globalThis.__aac = { useCleanerController };',
+    sandbox,
+    { filename: 'controller-bundle.js' }
+  );
+  const Probe = () => sandbox.__aac.useCleanerController();
+  async function flush() {
+    for (let i = 0; i < 60; i += 1) await Promise.resolve();
+  }
+  return {
+    world,
+    render: () => hooks.render(Probe, {}),
+    flush,
+    async mount() {
+      let ctrl = hooks.render(Probe, {});
+      await flush();
+      ctrl = hooks.render(Probe, {});
+      return ctrl;
+    },
+  };
+}
+
+test('候选刷新保留隐藏勾选，删除成功后清理勾选', async () => {
+  const h = createControllerHarness();
+  let ctrl = await h.mount();
+  ctrl.toggleCandidate({ id: 'a' }, true);
+  ctrl = h.render();
+  assert.deepEqual(plain(ctrl.selectedIds), ['a']);
+
+  // 普通刷新：返回列表只剩 b（a 被排序/截断隐藏），a 的勾选必须仍在。
+  h.world.candidates = [{ id: 'b', name: 'b', size: 2 }];
+  ctrl.refreshCands();
+  await h.flush();
+  ctrl = h.render();
+  assert.deepEqual(plain(ctrl.selectedIds), ['a'], '普通 refreshCands 不应丢掉列表中不可见的已选 id');
+
+  // 动作后的 refreshAfterAction 同样保留隐藏勾选。
+  h.world.candidates = [{ id: 'b', name: 'b', size: 2 }];
+  ctrl.refreshStats();
+  await h.flush();
+  ctrl = h.render();
+  assert.deepEqual(plain(ctrl.selectedIds), ['a'], 'refreshAfterAction 不应丢掉列表中不可见的已选 id');
+
+  // 删除成功（服务端已处理所选）后必须清空勾选，避免后续刷新永久保留已删除的 id。
+  await ctrl.doDelete(['a']);
+  ctrl = h.render();
+  assert.deepEqual(plain(ctrl.selectedIds), []);
+  assert.deepEqual(plain(ctrl.picked), {});
+  assert.ok(h.world.posts.some((post) => post.url === '/delete' && plain(post.body).ids[0] === 'a'));
+});
+
+test('POST /config 成功后立即采用已接受的归一化配置，提示文案不再等 /state 轮询', async () => {
+  const h = createControllerHarness();
+  let ctrl = await h.mount();
+  assert.equal(ctrl.savedTrashDays, 7);
+  // 只改 trashDays 7 → 0；服务端已接受，但 /state 始终返回旧配置（模拟热重载窗口/轮询失败）。
+  ctrl.updateForm({ trashDays: 0 });
+  ctrl = h.render();
+  await ctrl.save();
+  ctrl = h.render();
+
+  assert.equal(ctrl.savedForm.trashDays, 0);
+  assert.equal(ctrl.state.config.trashDays, 0, '保存成功后 state.config 应立即反映已接受配置');
+  assert.equal(ctrl.savedTrashDays, 0, '提示文案读取的隔离区天数应立即更新');
+  assert.equal(ctrl.dirty, false);
+  assert.match(ctrl.status.text, /当前显示刚保存的值/);
+  assert.equal(h.world.config.trashDays, 7, '此用例中服务端 /state 仍是旧值');
+
+  // 之后的删除提示应使用新配置：trashDays=0 → 永久删除，而不是“已移入隔离区”。
+  await ctrl.doDelete(['a']);
+  ctrl = h.render();
+  assert.match(ctrl.status.text, /已永久删除/);
+  assert.doesNotMatch(ctrl.status.text, /已移入隔离区/);
 });

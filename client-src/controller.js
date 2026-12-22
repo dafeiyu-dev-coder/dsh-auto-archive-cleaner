@@ -11,6 +11,8 @@ function useCleanerController() {
   const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '', configErrors: [] })
   const [form, setForm] = React.useState(null)
   const [savedForm, setSavedForm] = React.useState(null)
+  // 外部整体替换表单（丢弃修改、服务端回填、保存归一化）时递增，让数字框即使数值没变也重置草稿。
+  const [formEpoch, setFormEpoch] = React.useState(0)
   const [status, setStatus] = React.useState(null)
   const [fieldErrors, setFieldErrors] = React.useState([])
   const [busy, setBusy] = React.useState(null)
@@ -68,6 +70,7 @@ function useCleanerController() {
       savedFormRef.current = nextForm
       setForm(nextForm)
       setSavedForm(nextForm)
+      setFormEpoch((n) => n + 1)
       setFieldErrors([])
     }
   }
@@ -116,7 +119,10 @@ function useCleanerController() {
     }
   }
 
-  const loadCands = async (sort, keepPicked = false) => {
+  // /candidates 只返回当前排序的前 100 条，不能拿返回列表判断勾选是否仍然存在。
+  // 因此所有刷新（排序切换、刷新候选、动作后的 refreshAfterAction）默认保留全部已选 id，
+  // 包括不在前 100 条内的隐藏勾选；失效 id 由删除接口兜底，删除完成后再清理勾选。
+  const loadCands = async (sort, keepPicked = true) => {
     const wanted = CAND_SORT_OPTIONS.some(([value]) => value === sort) ? sort : candSort
     const mine = ++seq.current.cands
     setCands((prev) => ({ ...prev, loading: true, error: '' }))
@@ -127,9 +133,8 @@ function useCleanerController() {
       setCands({ loading: false, error: '', data: items })
       // 只有服务端确认了这次请求，才切换高亮：失败时旧列表仍对应旧的排序方式。
       setCandSort(wanted)
-      // 只保留仍然存在的 id；读取失败时不动已有勾选。
-      // 切换排序只在服务端确认后保留全部勾选（选中的会话可能不在新排序的前 100 条里）；
-      // 普通刷新仍只保留当前候选列表中仍然存在的 id。
+      // 读取失败时不动已有勾选。只有调用方显式传 keepPicked=false 时才按返回列表裁剪勾选；
+      // 默认（含普通刷新与动作后刷新）保留全部勾选，避免截断后的前 100 条误删隐藏选项。
       if (!keepPicked) setPicked((prev) => {
         const alive = new Set(items.map((item) => item && item.id))
         const next = {}
@@ -190,6 +195,7 @@ function useCleanerController() {
     setConfirm(null)
     if (!savedFormRef.current) return
     putForm(savedFormRef.current)
+    setFormEpoch((n) => n + 1)
     setFieldErrors([])
     setStatus({ tone: 'info', text: '已放弃未保存的修改，表单已恢复为最近一次服务端配置。' })
   }
@@ -216,10 +222,18 @@ function useCleanerController() {
         setStatus({ tone: 'error', text: `保存失败：${errors[0]}` })
         return
       }
-      // 后端已接受：先把提交的规范化值作为新基线，再尝试用服务端重新回填。
+      // 后端已接受：先把提交的规范化值作为新基线，并立即让 state.config 反映已保存配置。
+      // 这样即使随后 /state 热重载轮询失败，隔离区天数等提示文案也与实际保存值一致；
+      // /state 轮询只用于确认服务端归一化配置并刷新 lastSummary。
       putSavedForm(checked.form)
       putForm(checked.form)
+      setFormEpoch((n) => n + 1)
       setFieldErrors([])
+      setState((prev) => ({
+        ...prev,
+        config: { ...(prev.config && typeof prev.config === 'object' ? prev.config : {}), ...checked.patch },
+        error: '',
+      }))
       const expected = JSON.stringify(checked.form)
       let applied = false
       // 保存会触发热重载；/state 可能短暂仍返回旧配置或暂时不可用，因此做几次有上限的短轮询。
@@ -358,7 +372,8 @@ function useCleanerController() {
       setPicked({})
       await refreshAfterAction()
     } catch (error) {
-      setPicked({})
+      // 没拿到服务端响应（网络/读取失败）时保留勾选，方便直接重试；
+      // 成功或收到明确失败响应时已在上面清理勾选。
       setStatus({ tone: 'error', text: `删除失败：${errText(error)}` })
     } finally {
       setBusy(null)
@@ -641,7 +656,7 @@ function useCleanerController() {
 
   return {
     state, form, savedForm, status, fieldErrors, busy, confirm, logs, details, reasons, resultMeta, summary,
-    picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands,
+    picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands, formEpoch,
     dirty, anyBusy, savedTrashDays, selectedIds, confirmRun, confirmDelete, confirmEmpty, formLocked,
     refreshAll, loadTrash, loadStats, loadHistory, loadCands, refreshAfterAction,
     updateForm, discardChanges, save, doClean, doDelete, doRestore, doPurgeOne, doPurgeAll, doNotifyTest, doFix,

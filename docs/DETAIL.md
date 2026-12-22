@@ -6,7 +6,8 @@
 
 ## 更新记录
 
-- **1.14.1**：修复切换排序时已勾选会话被裁掉的问题。排序切换成功后保留全部勾选（即使选中的会话不在新排序的前 100 条内）；界面会提示有多少已选项不在当前前 100 条内，「删除所选」仍会一起处理。普通刷新候选仍按当前列表清理已不存在的勾选。
+- **1.14.2**：修复设置面板数字框 `+/−` 步进清空其它字段、受控小数输入被抹掉、普通刷新丢弃隐藏勾选、保存成功但 `/state` 尚未刷新时确认提示仍按旧配置的问题；设置面板的 Webhook 4xx/5xx 现在显示失败。HTTP 接口对全部 POST 统一校验 JSON 与 1 MB 上限，`Content-Type` 改为大小写不敏感的精确媒体类型匹配。隔离区移入/恢复的跨卷失败回滚不再删除唯一完整副本；缺失清单的新格式隔离条目标为元数据损坏；体检修复空工作区前即时复查并以非递归方式删除。运行锁回收竞态本轮未更换协议，已在 README 已知边界说明。
+- **1.14.1**：修复切换排序时已勾选会话被裁掉的问题。排序切换成功后保留全部勾选（即使选中的会话不在新排序的前 100 条内）；界面会提示有多少已选项不在当前前 100 条内，「删除所选」仍会一起处理。
 - **1.14.0**：手动清理候选新增按体积排序（最旧在前 / 体积从大到小 / 体积从小到大）。`GET /candidates` 接受 `sort=age-desc|size-desc|size-asc`（未知值回退 `age-desc`），响应新增 `sort` 字段；先对全量候选按原始字节数排序再截取前 100 条，同体积按最旧在前、再按 id。排序切换成功后才更新高亮，失败保留旧列表。
 - **1.13.0**：后端拆成职责模块、前端拆成 `client-src/` 源码并生成 `client.js`，设置面板换用「雾青极光」配色并支持深色/浅色/窄屏。
 
@@ -108,7 +109,7 @@ protect:
 
 ## HTTP 接口
 
-以下接口注册在 `/auto-archive-cleaner` 前缀下，路径形如 `/auto-archive-cleaner/api/<action>`，沿用宿主鉴权。POST 请求要求 `Content-Type` 包含 `application/json`；否则返回 415。JSON 请求体解析失败返回 400，超过 1 MB 返回 413；接口要求对象的（如 `/config`）传入数组、`null` 等非对象返回 400。清理/删除/恢复/清空接口共享 `run.lock`，锁被占用时返回 409。
+以下接口注册在 `/auto-archive-cleaner` 前缀下，路径形如 `/auto-archive-cleaner/api/<action>`，沿用宿主鉴权。POST 请求要求 `Content-Type` 分号前的媒体类型为 `application/json`（大小写不敏感，可带 `; charset=utf-8`）；否则返回 415。所有 POST 路由在产生任何副作用之前统一读取请求体：JSON 解析失败返回 400，超过 1 MB 返回 413，空请求体视为 `{}`；接口要求对象的（如 `/config`）传入数组、`null` 等非对象返回 400。`/notify-test` 在 Webhook 网络错误或返回非 2xx 时返回 502（带 `status`/已配置地址外的错误说明），仅 2xx 返回 200。清理/删除/恢复/清空接口共享 `run.lock`，锁被占用时返回 409。
 
 - `GET /auto-archive-cleaner/api/state`：返回 `{ ok, config, home, lastSummary, configErrors }`。`config` 包含 `restoreProtectHours`、`protect.titles` 等生效配置；`configErrors` 列出当前手写保护正则错误，非空表示清理失败关闭。
 - `POST /auto-archive-cleaner/api/run`、`POST /auto-archive-cleaner/api/preview`：`/preview` 使用已保存配置且零持久副作用，`/run` 实际执行并忽略 `dryRun` 与执行窗口。响应含 `ok, logs, dryRun, deleted, bytes, planned, details, reasons, inGrace, nextDueAt`。`planned` 是 `{ count, bytes, toTrash }` 对象，不再是数字；预览的 `deleted`/`bytes` 为 0，`details` 只把计划批次标成 `delete`，其余为 `skip`/`defer`。

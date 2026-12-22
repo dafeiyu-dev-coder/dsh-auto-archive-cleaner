@@ -1403,6 +1403,8 @@ function useCleanerController() {
   const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '', configErrors: [] })
   const [form, setForm] = React.useState(null)
   const [savedForm, setSavedForm] = React.useState(null)
+  // 外部整体替换表单（丢弃修改、服务端回填、保存归一化）时递增，让数字框即使数值没变也重置草稿。
+  const [formEpoch, setFormEpoch] = React.useState(0)
   const [status, setStatus] = React.useState(null)
   const [fieldErrors, setFieldErrors] = React.useState([])
   const [busy, setBusy] = React.useState(null)
@@ -1460,6 +1462,7 @@ function useCleanerController() {
       savedFormRef.current = nextForm
       setForm(nextForm)
       setSavedForm(nextForm)
+      setFormEpoch((n) => n + 1)
       setFieldErrors([])
     }
   }
@@ -1508,7 +1511,10 @@ function useCleanerController() {
     }
   }
 
-  const loadCands = async (sort, keepPicked = false) => {
+  // /candidates 只返回当前排序的前 100 条，不能拿返回列表判断勾选是否仍然存在。
+  // 因此所有刷新（排序切换、刷新候选、动作后的 refreshAfterAction）默认保留全部已选 id，
+  // 包括不在前 100 条内的隐藏勾选；失效 id 由删除接口兜底，删除完成后再清理勾选。
+  const loadCands = async (sort, keepPicked = true) => {
     const wanted = CAND_SORT_OPTIONS.some(([value]) => value === sort) ? sort : candSort
     const mine = ++seq.current.cands
     setCands((prev) => ({ ...prev, loading: true, error: '' }))
@@ -1519,9 +1525,8 @@ function useCleanerController() {
       setCands({ loading: false, error: '', data: items })
       // 只有服务端确认了这次请求，才切换高亮：失败时旧列表仍对应旧的排序方式。
       setCandSort(wanted)
-      // 只保留仍然存在的 id；读取失败时不动已有勾选。
-      // 切换排序只在服务端确认后保留全部勾选（选中的会话可能不在新排序的前 100 条里）；
-      // 普通刷新仍只保留当前候选列表中仍然存在的 id。
+      // 读取失败时不动已有勾选。只有调用方显式传 keepPicked=false 时才按返回列表裁剪勾选；
+      // 默认（含普通刷新与动作后刷新）保留全部勾选，避免截断后的前 100 条误删隐藏选项。
       if (!keepPicked) setPicked((prev) => {
         const alive = new Set(items.map((item) => item && item.id))
         const next = {}
@@ -1582,6 +1587,7 @@ function useCleanerController() {
     setConfirm(null)
     if (!savedFormRef.current) return
     putForm(savedFormRef.current)
+    setFormEpoch((n) => n + 1)
     setFieldErrors([])
     setStatus({ tone: 'info', text: '已放弃未保存的修改，表单已恢复为最近一次服务端配置。' })
   }
@@ -1608,10 +1614,18 @@ function useCleanerController() {
         setStatus({ tone: 'error', text: `保存失败：${errors[0]}` })
         return
       }
-      // 后端已接受：先把提交的规范化值作为新基线，再尝试用服务端重新回填。
+      // 后端已接受：先把提交的规范化值作为新基线，并立即让 state.config 反映已保存配置。
+      // 这样即使随后 /state 热重载轮询失败，隔离区天数等提示文案也与实际保存值一致；
+      // /state 轮询只用于确认服务端归一化配置并刷新 lastSummary。
       putSavedForm(checked.form)
       putForm(checked.form)
+      setFormEpoch((n) => n + 1)
       setFieldErrors([])
+      setState((prev) => ({
+        ...prev,
+        config: { ...(prev.config && typeof prev.config === 'object' ? prev.config : {}), ...checked.patch },
+        error: '',
+      }))
       const expected = JSON.stringify(checked.form)
       let applied = false
       // 保存会触发热重载；/state 可能短暂仍返回旧配置或暂时不可用，因此做几次有上限的短轮询。
@@ -1750,7 +1764,8 @@ function useCleanerController() {
       setPicked({})
       await refreshAfterAction()
     } catch (error) {
-      setPicked({})
+      // 没拿到服务端响应（网络/读取失败）时保留勾选，方便直接重试；
+      // 成功或收到明确失败响应时已在上面清理勾选。
       setStatus({ tone: 'error', text: `删除失败：${errText(error)}` })
     } finally {
       setBusy(null)
@@ -2033,7 +2048,7 @@ function useCleanerController() {
 
   return {
     state, form, savedForm, status, fieldErrors, busy, confirm, logs, details, reasons, resultMeta, summary,
-    picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands,
+    picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands, formEpoch,
     dirty, anyBusy, savedTrashDays, selectedIds, confirmRun, confirmDelete, confirmEmpty, formLocked,
     refreshAll, loadTrash, loadStats, loadHistory, loadCands, refreshAfterAction,
     updateForm, discardChanges, save, doClean, doDelete, doRestore, doPurgeOne, doPurgeAll, doNotifyTest, doFix,
@@ -2138,17 +2153,63 @@ function StatsStrip({ ctrl }) {
     }) : null)
 }
 
+// 数字输入草稿分类：只有完整且有限的数字写法才写回表单。
+// "0."、"1."、""、"-"、"." 等仍是可继续输入的中间态，保留在草稿里，不触发数值归一化。
+const NUMBER_COMPLETE_RE = /^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/
+function classifyNumberDraft(text) {
+  const s = String(text == null ? '' : text).trim()
+  if (s === '' || s === '-' || s === '+' || s === '.' || s === '-.' || s === '+.') {
+    return { kind: 'partial', text: s }
+  }
+  if (NUMBER_COMPLETE_RE.test(s)) {
+    const value = Number(s)
+    if (Number.isFinite(value)) return { kind: 'number', value, text: s }
+    return { kind: 'invalid', text: s }
+  }
+  if (/^-?\d+\.$/.test(s) || /[eE][+-]?$/.test(s)) return { kind: 'partial', text: s }
+  return { kind: 'invalid', text: s }
+}
+
 function NumberField({ ctrl, fieldKey, label, hint }) {
   const limit = LIMITS[fieldKey] || [0, Infinity]
-  const lo = limit[0]
-  const hi = limit[1]
   const integer = limit[2] === true
   const value = ctrl.form[fieldKey]
+  const shown = value === undefined || value === null ? '' : String(value)
+  const [draft, setDraft] = React.useState(shown)
+  // 外部改动（步进、放弃修改、服务端回填、保存归一化）后同步草稿；
+  // formEpoch 在外部整体替换表单时递增，即使数值没变（例如草稿是 "5." 时丢弃修改）也会重置草稿。
+  // 编辑中的中间态不会改表单，所以不会被此 effect 覆盖。
+  React.useEffect(() => { setDraft(shown) }, [shown, ctrl.formEpoch])
   const adjust = (delta) => {
     ctrl.updateForm((prev) => {
       const cur = typeof prev[fieldKey] === 'number' && Number.isFinite(prev[fieldKey]) ? prev[fieldKey] : 0
-      return { [fieldKey]: cur + delta }
+      return { ...prev, [fieldKey]: cur + delta }
     })
+  }
+  const onChange = (e) => {
+    const text = e.target.value
+    setDraft(text)
+    const parsed = classifyNumberDraft(text)
+    if (parsed.kind === 'number') ctrl.updateForm({ [fieldKey]: parsed.value })
+  }
+  const onBlur = () => {
+    const parsed = classifyNumberDraft(draft)
+    if (parsed.kind === 'number') {
+      if (value !== parsed.value) ctrl.updateForm({ [fieldKey]: parsed.value })
+      setDraft(String(parsed.value))
+    } else if (/^-?\d+\.$/.test(draft.trim())) {
+      // "2." 输入到一半时保留尾点；失焦时按完整数字归一化为 "2"。
+      const loose = Number(draft.trim())
+      if (value !== loose) ctrl.updateForm({ [fieldKey]: loose })
+      setDraft(String(loose))
+    } else if (parsed.kind === 'partial') {
+      // 空、负号、小数点等未完成输入：失焦后恢复为最近一次已提交的值。
+      setDraft(shown)
+    } else {
+      // 明显非法的文本交给表单校验报错（整数字段/范围/有限数字语义与之前一致）。
+      ctrl.updateForm({ [fieldKey]: parsed.text })
+      setDraft(parsed.text)
+    }
   }
   return h('div', { className: 'aac-field aac-number', key: fieldKey },
     h('span', { className: 'aac-field__label' }, label),
@@ -2158,18 +2219,12 @@ function NumberField({ ctrl, fieldKey, label, hint }) {
         disabled: ctrl.formLocked, onClick: () => adjust(-1),
       }, '−'),
       h('input', {
-        className: 'aac-input aac-number__input', type: 'number', min: lo, max: hi, step: integer ? 1 : 'any',
+        className: 'aac-input aac-number__input', type: 'text',
+        inputMode: integer ? 'numeric' : 'decimal', autoComplete: 'off',
         'aria-label': label, disabled: ctrl.formLocked,
-        value: value === undefined || value === null ? '' : value,
-        onChange: (e) => {
-          const text = e.target.value
-          if (text === '' || text === '-' || text === '.') {
-            ctrl.updateForm({ [fieldKey]: text })
-            return
-          }
-          const raw = Number(text)
-          ctrl.updateForm({ [fieldKey]: Number.isFinite(raw) ? raw : text })
-        },
+        value: draft,
+        onChange,
+        onBlur,
       }),
       h('button', {
         className: 'aac-step', type: 'button', 'aria-label': `${label} 增加`,
