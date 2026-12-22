@@ -4,6 +4,11 @@
 
 把 DSH 的会话按规则自动清理：归档的等宽限期、太久没动的先归档、超容量按最旧清；删除前可先进隔离区，恢复后还有保护期，隔离区也能完整管理。
 
+## 更新记录
+
+- **1.14.0**：手动清理候选新增按体积排序（最旧在前 / 体积从大到小 / 体积从小到大）。`GET /candidates` 接受 `sort=age-desc|size-desc|size-asc`（未知值回退 `age-desc`），响应新增 `sort` 字段；先对全量候选按原始字节数排序再截取前 100 条，同体积按最旧在前、再按 id。排序切换成功后才更新高亮，失败保留旧列表，已勾选的会话不丢失。
+- **1.13.0**：后端拆成职责模块、前端拆成 `client-src/` 源码并生成 `client.js`，设置面板换用「雾青极光」配色并支持深色/浅色/窄屏。
+
 ## 解决的问题
 
 DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日志（`~/.dsh/sessions/**`）和投影缓存都还在。长期使用下来，归档会话会越积越多，一个几百 MB 的会话目录被遗忘很久也无人清理。这个插件把「归档 → 等一等 → 真删」变成自动流程，同时提供闲置清理、容量上限、隔离区恢复与恢复保护。
@@ -34,7 +39,7 @@ DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日�
 
 ### 代码结构（1.13.0 起）
 
-- 后端入口是 `index.js` → `lib/plugin.js`（组合根：归一化配置、装配模块、注册设置 API 与定时器）。具体实现拆在 `lib/` 下：`paths.js` 数据目录探测、`store.js` 注册表与状态文件读写、`sessions.js` 会话扫描/目录大小/投影缓存、`protection.js` 白名单编译与过滤、`lock.js` 运行锁、`cleanup.js` 自动清理、`manual.js` 手动删除、`doctor.js` 体检修复、`trash.js` 隔离区、`http.js` 设置面板 API、`config.js` 保存配置校验、`util.js` 通用小工具。
+- 后端入口是 `index.js` → `lib/plugin.js`（组合根：归一化配置、装配模块、注册设置 API 与定时器）。具体实现拆在 `lib/` 下：`paths.js` 数据目录探测、`store.js` 注册表与状态文件读写、`sessions.js` 会话扫描/目录大小/投影缓存、`protection.js` 白名单编译与过滤、`lock.js` 运行锁、`cleanup.js` 自动清理、`manual.js` 手动删除、`doctor.js` 体检修复、`trash.js` 隔离区、`candidates.js` 候选排序纯函数、`http.js` 设置面板 API、`config.js` 保存配置校验、`util.js` 通用小工具。
 - 前端源码在 `client-src/`（主题 `theme.js`、基础组件 `ui-kit.js`、表单模型 `form-model.js`、API `api.js`、控制器 `controller.js`、视图 `views.js`、格式化 `format.js`、入口 `entry.js`），由零依赖脚本 `scripts/build-client.cjs` 拼装为单一 `client.js`，加载方式与宿主注册协议不变。改完前端源码运行 `npm run build:client`，用 `npm run check:client` 检查产物是否同步。
 - 测试：`npm test` 运行后端单测与前端行为测试，`npm run test:e2e` 在临时数据目录中跑端到端 API 检查。
 
@@ -112,7 +117,7 @@ protect:
 - `GET /auto-archive-cleaner/api/trash`：返回 `{ ok, items, totalItems, legacy, totalBytes }`。条目含 `name, id, workspace, ageDays, at, size, legacy, valid`，其中 `at` 是移入时间（毫秒时间戳，缺失时取目录 mtime）；损坏/无法识别的条目标为 `valid:false` 并带 `reason`，`id`/`workspace` 用占位文本。
 - `POST /auto-archive-cleaner/api/trash-purge`：请求体二选一：`{ "all": true }` 清空隔离区全部直属内容；`{ "names": ["<直属短条目名>", ...] }` 按名清理枚举到的直属目录（只接受不含路径分隔符的名称，单次最多 5000 个）。返回 `{ ok, removed, bytes, failed: [{ name, error }], logs, error? }`；全部成功返回 HTTP 200，参数错误返回 400；删除过程中部分失败返回 HTTP 500、`ok:false`，但仍返回已删除的 `removed`/`bytes` 和失败列表；占用锁返回 409。永久删除不进系统回收站，不受 `trashDays` 限制，不可恢复；`all:true` 还会清掉旧格式、损坏残留、孤儿清单和临时文件，不跟随符号链接，也不碰 `sessions/`、`workspace.json`、投影缓存或 state。
 - `GET /auto-archive-cleaner/api/stats`：返回 `sessions, archived, totalBytes, oldest, newest, freeBytes, trashItems, trashBytes, invalidTrashItems`；`trashItems` 统计隔离区真实目录条目（含旧格式和损坏项），`invalidTrashItems` 统计其中不可恢复的数量。
-- 其它面板接口：`GET /history`、`GET /candidates`（最多 100 条）、`GET /doctor`、`POST /fix`、`POST /notify-test`。
+- 其它面板接口：`GET /history`、`GET /candidates`（可选 `?sort=age-desc|size-desc|size-asc`，默认 `age-desc`；对全部候选排序后最多返回 100 条，响应带 `sort` 字段）、`GET /doctor`、`POST /fix`、`POST /notify-test`。
 
 ## 适用场景
 

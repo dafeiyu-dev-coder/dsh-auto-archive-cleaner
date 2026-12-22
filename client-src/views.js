@@ -378,11 +378,23 @@ function ManualCleanupCard({ ctrl }) {
   return h(Card, { className: 'aac-manual' },
     h(SectionHeader, {
       eyebrow: 'MANUAL',
-      title: '手动清理（最旧的在前）',
+      title: '手动清理',
       actions: candsData ? h('span', { className: 'aac-hint' },
         `共 ${candsData.length} 个候选${candsData.length > 20 ? (ctrl.showAllCands ? '；已展开全部' : '；默认显示前 20 条') : ''}`) : null,
     }),
     h('p', { className: 'aac-hint' }, '勾选后点「删除所选」：按已保存配置执行，绕过白名单 / keepRecent / 单轮上限 / 执行窗口，但仍保护当前会话和最近写入的会话，并遵守隔离规则。'),
+    candsData && candsData.length > 0 ? h('div', {
+      className: 'aac-sort', role: 'group', 'aria-label': '手动清理排序方式',
+    },
+    h('span', { className: 'aac-sort__label' }, '排序'),
+    ...CAND_SORT_OPTIONS.map(([value, label]) => h(Button, {
+      key: value,
+      tone: ctrl.candSort === value ? 'primary' : 'ghost',
+      className: 'aac-sort__btn',
+      'aria-pressed': ctrl.candSort === value,
+      disabled: ctrl.anyBusy,
+      onClick: () => ctrl.changeCandSort(value),
+    }, label))) : null,
     ctrl.savedTrashDays === 0 ? h(Callout, { tone: 'warn' },
       '当前已保存的隔离区保留天数为 0：手动删除会直接永久删除，不走隔离区，无法恢复。') : null,
     ctrl.cands.error ? h(RetryCallout, {

@@ -1002,6 +1002,8 @@ const STYLE = `
       }
 
       .aac-panel .aac-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+      .aac-panel .aac-sort { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+      .aac-panel .aac-sort__label { color: var(--aac-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; white-space: nowrap; }
       .aac-panel .aac-action-group {
         display: grid;
         gap: 10px;
@@ -1390,6 +1392,13 @@ function Spinner() {
 // ---- client-src/controller.js ----
 // 设置面板的唯一有状态 hook：配置加载/保存、独立读取通道、二次确认与所有动作。
 // 请求顺序、轮询、竞态保护与确认文案均沿用原实现。
+// 手动清理候选的排序方式：值会原样作为 /candidates?sort= 的参数，默认保持旧的“最旧在前”。
+const CAND_SORT_OPTIONS = [
+  ['age-desc', '最旧在前'],
+  ['size-desc', '体积从大到小'],
+  ['size-asc', '体积从小到大'],
+]
+
 function useCleanerController() {
   const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '', configErrors: [] })
   const [form, setForm] = React.useState(null)
@@ -1406,6 +1415,7 @@ function useCleanerController() {
   const [picked, setPicked] = React.useState({})
   const [showAllTrash, setShowAllTrash] = React.useState(false)
   const [showAllCands, setShowAllCands] = React.useState(false)
+  const [candSort, setCandSort] = React.useState('age-desc')
   const [trash, setTrash] = React.useState({ loading: true, error: '', data: null })
   const [stats, setStats] = React.useState({ loading: true, error: '', data: null })
   const [history, setHistory] = React.useState({ loading: true, error: '', data: null })
@@ -1498,14 +1508,17 @@ function useCleanerController() {
     }
   }
 
-  const loadCands = async () => {
+  const loadCands = async (sort) => {
+    const wanted = CAND_SORT_OPTIONS.some(([value]) => value === sort) ? sort : candSort
     const mine = ++seq.current.cands
     setCands((prev) => ({ ...prev, loading: true, error: '' }))
     try {
-      const j = await getJson('/candidates')
+      const j = await getJson('/candidates?sort=' + encodeURIComponent(wanted))
       if (mine !== seq.current.cands) return
       const items = Array.isArray(j.items) ? j.items : []
       setCands({ loading: false, error: '', data: items })
+      // 只有服务端确认了这次请求，才切换高亮：失败时旧列表仍对应旧的排序方式。
+      setCandSort(wanted)
       // 只保留仍然存在的 id；读取失败时不动已有勾选。
       setPicked((prev) => {
         const alive = new Set(items.map((item) => item && item.id))
@@ -1987,6 +2000,12 @@ function useCleanerController() {
     setShowAllCands((v) => !v)
   }
 
+  const changeCandSort = (sort) => {
+    if (anyBusy || sort === candSort || !CAND_SORT_OPTIONS.some(([value]) => value === sort)) return
+    dismissConfirm()
+    loadCands(sort)
+  }
+
   const toggleShowAllTrash = () => {
     dismissConfirm()
     setShowAllTrash((v) => !v)
@@ -2012,12 +2031,12 @@ function useCleanerController() {
 
   return {
     state, form, savedForm, status, fieldErrors, busy, confirm, logs, details, reasons, resultMeta, summary,
-    picked, showAllTrash, showAllCands, trash, stats, history, cands,
+    picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands,
     dirty, anyBusy, savedTrashDays, selectedIds, confirmRun, confirmDelete, confirmEmpty, formLocked,
     refreshAll, loadTrash, loadStats, loadHistory, loadCands, refreshAfterAction,
     updateForm, discardChanges, save, doClean, doDelete, doRestore, doPurgeOne, doPurgeAll, doNotifyTest, doFix,
     onRunClick, onDeleteClick, onRestoreClick, onPurgeOneClick, onEmptyTrashClick,
-    dismissConfirm, toggleCandidate, toggleShowAllCands, toggleShowAllTrash,
+    dismissConfirm, toggleCandidate, toggleShowAllCands, toggleShowAllTrash, changeCandSort,
     preview, refreshCands, refreshStats, applyObserveMode, resultActionLabel,
   }
 }
@@ -2403,11 +2422,23 @@ function ManualCleanupCard({ ctrl }) {
   return h(Card, { className: 'aac-manual' },
     h(SectionHeader, {
       eyebrow: 'MANUAL',
-      title: '手动清理（最旧的在前）',
+      title: '手动清理',
       actions: candsData ? h('span', { className: 'aac-hint' },
         `共 ${candsData.length} 个候选${candsData.length > 20 ? (ctrl.showAllCands ? '；已展开全部' : '；默认显示前 20 条') : ''}`) : null,
     }),
     h('p', { className: 'aac-hint' }, '勾选后点「删除所选」：按已保存配置执行，绕过白名单 / keepRecent / 单轮上限 / 执行窗口，但仍保护当前会话和最近写入的会话，并遵守隔离规则。'),
+    candsData && candsData.length > 0 ? h('div', {
+      className: 'aac-sort', role: 'group', 'aria-label': '手动清理排序方式',
+    },
+    h('span', { className: 'aac-sort__label' }, '排序'),
+    ...CAND_SORT_OPTIONS.map(([value, label]) => h(Button, {
+      key: value,
+      tone: ctrl.candSort === value ? 'primary' : 'ghost',
+      className: 'aac-sort__btn',
+      'aria-pressed': ctrl.candSort === value,
+      disabled: ctrl.anyBusy,
+      onClick: () => ctrl.changeCandSort(value),
+    }, label))) : null,
     ctrl.savedTrashDays === 0 ? h(Callout, { tone: 'warn' },
       '当前已保存的隔离区保留天数为 0：手动删除会直接永久删除，不走隔离区，无法恢复。') : null,
     ctrl.cands.error ? h(RetryCallout, {

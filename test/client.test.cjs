@@ -236,7 +236,7 @@ test('界面关键文案、分组与安全确认全部保留', () => {
     '自动归档清理', '已启用', '已暂停', 'dryRun', '恢复保护', '数据目录',
     '清理规则', '运行节奏', '归档与闲置', '容量与隔离', '时间窗口',
     '保护名单与 Webhook', '保存与执行', '上一轮结果', '当前概况', '最近清理',
-    '手动清理（最旧的在前）', '隔离区', '体检与修复',
+    '手动清理', '最旧在前', '体积从大到小', '体积从小到大', '隔离区', '体检与修复',
     '预览一次', '立即清理', '测试通知', '保存', '放弃修改', '只观察模式',
     '确认清理', '确认删除所选', '确认清空隔离区', '确认永久删除',
     '不可恢复，也无法从系统回收站找回', '宽限期', 'dryRun 开启', 'dryRun 关闭',
@@ -255,6 +255,29 @@ test('界面关键文案、分组与安全确认全部保留', () => {
   assert.match(allSources, /confirmDelete/);
   assert.match(allSources, /confirm && confirm\.kind === 'restore'/);
   assert.match(allSources, /confirm && confirm\.kind === 'purge-one'/);
+});
+
+test('手动清理支持按体积排序：默认最旧在前，切换请求带 sort 且保留当前选项', () => {
+  for (const text of ['CAND_SORT_OPTIONS', "'age-desc'", "'size-desc'", "'size-asc'", '手动清理排序方式', '体积从大到小', '体积从小到大']) {
+    assert.ok(allSources.includes(text), `client-src 缺少排序实现：${text}`);
+    assert.ok(client.includes(text), `client.js 缺少排序实现：${text}`);
+  }
+  assert.match(allSources, /const \[candSort, setCandSort\] = React\.useState\('age-desc'\)/);
+  assert.match(allSources, /const wanted = CAND_SORT_OPTIONS\.some\(\(\[value\]\) => value === sort\) \? sort : candSort/);
+  assert.match(allSources, /getJson\('\/candidates\?sort=' \+ encodeURIComponent\(wanted\)\)/);
+  assert.match(allSources, /setCandSort\(wanted\)/);
+  assert.match(allSources, /const changeCandSort = \(sort\) => \{/);
+  assert.match(allSources, /if \(anyBusy \|\| sort === candSort \|\| !CAND_SORT_OPTIONS\.some/);
+  assert.match(allSources, /dismissConfirm\(\)\s*\n\s*loadCands\(sort\)/);
+  assert.match(allSources, /role: 'group', 'aria-label': '手动清理排序方式'/);
+  assert.match(allSources, /'aria-pressed': ctrl\.candSort === value/);
+  assert.match(allSources, /tone: ctrl\.candSort === value \? 'primary' : 'ghost'/);
+  assert.match(allSources, /disabled: ctrl\.anyBusy,\s*\n\s*onClick: \(\) => ctrl\.changeCandSort\(value\)/);
+  assert.match(allSources, /picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands/);
+  assert.match(allSources, /toggleShowAllCands, toggleShowAllTrash, changeCandSort/);
+  assert.match(read(path.join(SRC_DIR, 'theme.js')), /\.aac-panel \.aac-sort \{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; \}/);
+  // 手动清理标题不再写死最旧在前；最旧在前改由排序按钮表达。
+  assert.ok(!allSources.includes('手动清理（最旧的在前）'), '旧标题应改为可切换排序的固定标题');
 });
 
 test('「雾青极光」仅通过作用域语义变量配色，含明暗 token、兜底与可达性规则', () => {

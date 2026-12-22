@@ -635,6 +635,8 @@ const STYLE = `
       }
 
       .aac-panel .aac-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+      .aac-panel .aac-sort { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+      .aac-panel .aac-sort__label { color: var(--aac-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; white-space: nowrap; }
       .aac-panel .aac-action-group {
         display: grid;
         gap: 10px;

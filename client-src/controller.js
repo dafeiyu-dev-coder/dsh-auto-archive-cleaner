@@ -1,5 +1,12 @@
 // 设置面板的唯一有状态 hook：配置加载/保存、独立读取通道、二次确认与所有动作。
 // 请求顺序、轮询、竞态保护与确认文案均沿用原实现。
+// 手动清理候选的排序方式：值会原样作为 /candidates?sort= 的参数，默认保持旧的“最旧在前”。
+const CAND_SORT_OPTIONS = [
+  ['age-desc', '最旧在前'],
+  ['size-desc', '体积从大到小'],
+  ['size-asc', '体积从小到大'],
+]
+
 function useCleanerController() {
   const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '', configErrors: [] })
   const [form, setForm] = React.useState(null)
@@ -16,6 +23,7 @@ function useCleanerController() {
   const [picked, setPicked] = React.useState({})
   const [showAllTrash, setShowAllTrash] = React.useState(false)
   const [showAllCands, setShowAllCands] = React.useState(false)
+  const [candSort, setCandSort] = React.useState('age-desc')
   const [trash, setTrash] = React.useState({ loading: true, error: '', data: null })
   const [stats, setStats] = React.useState({ loading: true, error: '', data: null })
   const [history, setHistory] = React.useState({ loading: true, error: '', data: null })
@@ -108,14 +116,17 @@ function useCleanerController() {
     }
   }
 
-  const loadCands = async () => {
+  const loadCands = async (sort) => {
+    const wanted = CAND_SORT_OPTIONS.some(([value]) => value === sort) ? sort : candSort
     const mine = ++seq.current.cands
     setCands((prev) => ({ ...prev, loading: true, error: '' }))
     try {
-      const j = await getJson('/candidates')
+      const j = await getJson('/candidates?sort=' + encodeURIComponent(wanted))
       if (mine !== seq.current.cands) return
       const items = Array.isArray(j.items) ? j.items : []
       setCands({ loading: false, error: '', data: items })
+      // 只有服务端确认了这次请求，才切换高亮：失败时旧列表仍对应旧的排序方式。
+      setCandSort(wanted)
       // 只保留仍然存在的 id；读取失败时不动已有勾选。
       setPicked((prev) => {
         const alive = new Set(items.map((item) => item && item.id))
@@ -597,6 +608,12 @@ function useCleanerController() {
     setShowAllCands((v) => !v)
   }
 
+  const changeCandSort = (sort) => {
+    if (anyBusy || sort === candSort || !CAND_SORT_OPTIONS.some(([value]) => value === sort)) return
+    dismissConfirm()
+    loadCands(sort)
+  }
+
   const toggleShowAllTrash = () => {
     dismissConfirm()
     setShowAllTrash((v) => !v)
@@ -622,12 +639,12 @@ function useCleanerController() {
 
   return {
     state, form, savedForm, status, fieldErrors, busy, confirm, logs, details, reasons, resultMeta, summary,
-    picked, showAllTrash, showAllCands, trash, stats, history, cands,
+    picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands,
     dirty, anyBusy, savedTrashDays, selectedIds, confirmRun, confirmDelete, confirmEmpty, formLocked,
     refreshAll, loadTrash, loadStats, loadHistory, loadCands, refreshAfterAction,
     updateForm, discardChanges, save, doClean, doDelete, doRestore, doPurgeOne, doPurgeAll, doNotifyTest, doFix,
     onRunClick, onDeleteClick, onRestoreClick, onPurgeOneClick, onEmptyTrashClick,
-    dismissConfirm, toggleCandidate, toggleShowAllCands, toggleShowAllTrash,
+    dismissConfirm, toggleCandidate, toggleShowAllCands, toggleShowAllTrash, changeCandSort,
     preview, refreshCands, refreshStats, applyObserveMode, resultActionLabel,
   }
 }

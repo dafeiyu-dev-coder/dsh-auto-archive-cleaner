@@ -903,6 +903,119 @@ test('候选列表在删除后立刻刷新，不返回已删会话', async () =>
   }
 })
 
+test('候选排序纯函数：按原始字节跨 B/KB/MB/GB 比较，同体积稳定且不改原数组', async () => {
+  const { sortCandidates } = await import(pathToFileURL(path.resolve(__dirname, '..', 'lib', 'candidates.js')).href)
+  const items = [
+    { id: 'mb', size: 2 * 1024 * 1024, ageDays: 3 },
+    { id: 'gb', size: 3 * 1024 * 1024 * 1024, ageDays: 1 },
+    { id: 'b', size: 512, ageDays: 10 },
+    { id: 'kb', size: 900 * 1024, ageDays: 5 },
+    { id: 'tie-new', size: 5 * 1024, ageDays: 2 },
+    { id: 'tie-old-b', size: 5 * 1024, ageDays: 9 },
+    { id: 'tie-old-a', size: 5 * 1024, ageDays: 9 },
+    { id: 'bad', size: -1, ageDays: 1 },
+    { id: 'missing', ageDays: 1 },
+  ]
+  const original = items.map((item) => item.id)
+  assert.deepEqual(
+    sortCandidates(items, 'size-desc').map((item) => item.id),
+    ['gb', 'mb', 'kb', 'tie-old-a', 'tie-old-b', 'tie-new', 'b', 'bad', 'missing'],
+  )
+  assert.deepEqual(
+    sortCandidates(items, 'size-asc').map((item) => item.id),
+    ['bad', 'missing', 'b', 'tie-old-a', 'tie-old-b', 'tie-new', 'kb', 'mb', 'gb'],
+  )
+  // 默认序保持旧的 ageDays 降序与稳定相等的相对顺序；未知值也回退到默认序。
+  const ageOrder = ['b', 'tie-old-b', 'tie-old-a', 'kb', 'mb', 'tie-new', 'gb', 'bad', 'missing']
+  assert.deepEqual(sortCandidates(items, 'age-desc').map((item) => item.id), ageOrder)
+  assert.deepEqual(sortCandidates(items, 'not-a-sort').map((item) => item.id), ageOrder)
+  assert.deepEqual(sortCandidates(items).map((item) => item.id), ageOrder)
+  assert.deepEqual(items.map((item) => item.id), original, '排序不能改动入参数组')
+})
+
+test('接口：候选按体积升/降序排序，默认与未知 sort 回退最旧在前', async () => {
+  const home = makeHome()
+  try {
+    const specs = [
+      ['alpha-small', 900, 1],
+      ['beta-mb', 3 * 1024 * 1024, 5],
+      ['gamma-kb', 200 * 1024, 10],
+      ['delta-big', 2 * 1024 * 1024, 20],
+    ]
+    for (const [id, size, ageDays] of specs) {
+      const dir = addSession(home, '--w--', id)
+      const log = path.join(dir, 'session.v4.jsonl.zstd')
+      fs.writeFileSync(log, Buffer.alloc(size))
+      const t = new Date(Date.now() - ageDays * 86_400_000)
+      fs.utimesSync(log, t, t)
+    }
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const get = async (query) => {
+      const r = await host.call('GET', '/auto-archive-cleaner/api/candidates' + query)
+      assert.equal(r.status, 200)
+      assert.equal(r.payload.ok, true)
+      return r.payload
+    }
+    const byAge = await get('')
+    assert.equal(byAge.sort, 'age-desc')
+    assert.deepEqual(byAge.items.map((x) => x.id), ['delta-big', 'gamma-kb', 'beta-mb', 'alpha-small'])
+    const explicitAge = await get('?sort=age-desc')
+    assert.equal(explicitAge.sort, 'age-desc')
+    assert.deepEqual(explicitAge.items.map((x) => x.id), byAge.items.map((x) => x.id))
+    const desc = await get('?sort=size-desc')
+    assert.equal(desc.sort, 'size-desc')
+    assert.deepEqual(desc.items.map((x) => x.id), ['beta-mb', 'delta-big', 'gamma-kb', 'alpha-small'])
+    const asc = await get('?sort=size-asc')
+    assert.equal(asc.sort, 'size-asc')
+    assert.deepEqual(asc.items.map((x) => x.id), ['alpha-small', 'gamma-kb', 'delta-big', 'beta-mb'])
+    const bogus = await get('?sort=largest-first')
+    assert.equal(bogus.sort, 'age-desc')
+    assert.deepEqual(bogus.items.map((x) => x.id), byAge.items.map((x) => x.id))
+    assert.deepEqual(Object.keys(desc.items[0]).sort(), ['ageDays', 'archived', 'id', 'size', 'workspace'])
+    assert.equal(desc.items[0].archived, false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('接口：体积排序作用于全量候选后再截取前 100 条', async () => {
+  const home = makeHome()
+  try {
+    for (let i = 0; i < 102; i += 1) {
+      const dir = addSession(home, '--w--', `old-${String(i).padStart(3, '0')}`, 30)
+      const log = path.join(dir, 'session.v4.jsonl.zstd')
+      fs.writeFileSync(log, Buffer.alloc(128 + i))
+      const t = new Date(Date.now() - 30 * 86_400_000)
+      fs.utimesSync(log, t, t)
+    }
+    // 最新的大文件不在“最旧的 100 个”里，但必须是全量体积降序的第一名。
+    const dir = addSession(home, '--w--', 'fresh-big')
+    fs.writeFileSync(path.join(dir, 'session.v4.jsonl.zstd'), Buffer.alloc(2 * 1024 * 1024))
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const get = async (query) => {
+      const r = await host.call('GET', '/auto-archive-cleaner/api/candidates' + query)
+      assert.equal(r.status, 200)
+      return r.payload
+    }
+    const byAge = await get('')
+    assert.equal(byAge.items.length, 100)
+    assert.equal(byAge.items.some((x) => x.id === 'fresh-big'), false, '默认最旧前 100 不应包含刚写入的大文件')
+    const desc = await get('?sort=size-desc')
+    assert.equal(desc.items.length, 100)
+    assert.equal(desc.items[0].id, 'fresh-big')
+    assert.equal(desc.items[0].size, 2 * 1024 * 1024)
+    for (let i = 1; i < desc.items.length; i += 1) assert.ok(desc.items[i - 1].size >= desc.items[i].size)
+    const asc = await get('?sort=size-asc')
+    assert.equal(asc.items.length, 100)
+    for (let i = 1; i < asc.items.length; i += 1) assert.ok(asc.items[i - 1].size <= asc.items[i].size)
+    assert.equal(asc.items.some((x) => x.id === 'fresh-big'), false, '最小的 100 个不应包含 2 MB 大文件')
+  } finally {
+    cleanup(home)
+  }
+})
+
 test('容量上限同样受单轮上限约束', async () => {
   const home = makeHome()
   try {

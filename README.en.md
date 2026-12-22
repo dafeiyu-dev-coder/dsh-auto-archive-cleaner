@@ -9,6 +9,7 @@ DSH's "archive" only moves a session into the archived set; the session data sta
 > 1.11.6 fixes cleanup accuracy against real DSH data: projection caches are removed using the session's real directory name (with a fallback for ghost caches), skipped in-grace sessions report how many remain and the earliest due time, manual deletion skips the current session, the workspace whitelist applies during auto-archiving, and settings load errors are shown.
 > 1.12.0 adds full trash management (restore, permanent delete per entry, empty trash) and a restore protection period (`restoreProtectHours`, default 24 hours); saves validate fields, types, ranges and regexes. It fixes whitelist regex/path-literal semantics, fail-closed invalid protection config, quota backfilling after protected candidates, preview/execution planning consistency, atomic registry reattachment with rollback on restore, partial manual deletion (`partial`), live-process locks being preempted by age, and request-body error codes. New trash entries use short directory names with sidecar manifests while remaining compatible with legacy entries.
 > 1.13.0 is a full code-structure refactor plus a new “Mist Teal Aurora” settings-panel palette (dark/light theme and narrow layouts supported). The backend is split into focused modules and the frontend is split into sources built by a zero-dependency script; configuration keys, on-disk data formats, HTTP API and cleanup behavior are unchanged.
+> 1.14.0 adds size-based sorting to manual cleanup: “Oldest first” (default), “Largest first” and “Smallest first”. Sorting runs on the full candidate set before the top 100 are returned.
 
 ### Restore protection and trash management
 
@@ -29,6 +30,8 @@ Unlike plugins that only add manual delete buttons, cleanup here runs **on a sch
 After installing, a "Auto archive cleaner" section appears in DSH Settings with checkboxes and number fields for the master switch, dryRun, grace period, restore protection, idle days, whitelist, trash retention, size limits, run window, per-run cap and keepRecent. It also provides stats, history, full trash management and manual-cleanup candidates. Saving reloads the plugin; no YAML editing needed.
 
 Both the trash list and the candidate list can be expanded to show everything (the candidates endpoint returns at most 100 items). Cleanup, restore, “Delete selected”, permanent deletion and emptying the trash all require a two-step confirmation, with a large warning before emptying. A failed load is shown as an error with a retry action, never as an empty trash; previewing or cleaning refreshes dynamic data without overwriting unsaved form edits.
+
+Manual-cleanup candidates are ordered oldest first by default, and the list can be switched to largest first or smallest first. Sizes are compared in raw bytes (not rounded display values) across all candidates before the first 100 are returned; equal sizes keep oldest first. Switching sort keeps your current selections, and a failed load keeps the previous list and the order that is still active.
 
 ## What it does
 
