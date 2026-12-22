@@ -870,7 +870,9 @@ test('隔离区里有坏条目也不影响其他条目', async () => {
     writeRegistry(home, [])
     const trash = path.join(home, 'auto-archive-cleaner', 'trash')
     fs.mkdirSync(trash, { recursive: true })
+    // sidecar 文件（*.json）是 1.11.7 起的正常元数据，不是隔离区条目
     fs.writeFileSync(path.join(trash, 'weird-entry.json'), '{}')
+    fs.mkdirSync(path.join(trash, 'weird-entry'), { recursive: true })
     fs.mkdirSync(path.join(trash, '1700000000000__h5a57a5__ok1'), { recursive: true })
     const host = await startHost(home, {})
     const r = await host.call('GET', '/auto-archive-cleaner/api/trash')
@@ -1295,9 +1297,11 @@ test('裸 UUID 老会话：自动归档写原始 id，隔离区保留原目录�
     await runOnce(home, { graceHours: 24, trashDays: 7 })
     assert.equal(fs.existsSync(dir), false)
     const trash = path.join(home, 'auto-archive-cleaner', 'trash')
-    const entries = fs.readdirSync(trash)
+    const entries = fs.readdirSync(trash).filter((name) => !name.endsWith('.json'))
     assert.equal(entries.length, 1)
-    assert.equal(entries[0].endsWith(`__${id}`), true, '隔离区条目名应保留原始目录名')
+    const meta = JSON.parse(fs.readFileSync(path.join(trash, entries[0] + '.json'), 'utf8'))
+    assert.equal(meta.id, id, 'sidecar 应保留原始目录名')
+    assert.equal(meta.workspace, wsDir)
 
     const res = mod.__test.restoreFromTrash({
       sessions: path.join(home, 'sessions'),
@@ -1320,8 +1324,13 @@ test('旧版隔离区条目（id 被去掉 session- 前缀）恢复时按日志 
     const zlib = require('node:zlib')
     if (typeof zlib.zstdCompressSync !== 'function') return
     const mod = await loadPlugin()
-    writeRegistry(home, [])
     const wsName = '--w--'
+    fs.mkdirSync(path.join(home, 'storages'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'storages', 'workspace.json'), JSON.stringify({
+      unit: { name: 'workspace', version: 2 },
+      global: { archivedSessionIds: [] },
+      tables: { workspaces: { w1: { path: 'w', title: 'w', sessionIds: [] } } },
+    }))
     const trash = path.join(home, 'auto-archive-cleaner', 'trash')
     const name = `1700000000000__h${Buffer.from(wsName).toString('hex')}__legacy1`
     const entry = path.join(trash, name)
@@ -1510,6 +1519,214 @@ test('自动归档也会按前缀投影缓存识别工作区白名单', async ()
     const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
     assert.deepEqual(reg.global.archivedSessionIds, [], '工作区白名单应阻止自动归档')
     assert.equal(fs.existsSync(dir), true)
+  } finally {
+    cleanup(home)
+  }
+})
+
+// ---- 1.12.0 回归：恢复保护、预览契约、失败语义、隔离区清空、校验与锁 ----
+
+function pathsOf(home) {
+  return {
+    home,
+    registry: path.join(home, 'storages', 'workspace.json'),
+    sessions: path.join(home, 'sessions'),
+    projcache: path.join(home, 'storages', 'session_projcache', 'sessions'),
+    stateFile: path.join(home, 'auto-archive-cleaner', 'state.json'),
+    trash: path.join(home, 'auto-archive-cleaner', 'trash'),
+  }
+}
+
+test('恢复保护期内闲置规则跳过；过期后自动清理 restored 记录', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'rp1', 30)
+    writeRegistry(home, [])
+    fs.mkdirSync(path.join(home, 'auto-archive-cleaner'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'),
+      JSON.stringify({ version: 1, seen: {}, retry: {}, restored: { rp1: Date.now() } }))
+    await runOnce(home, { idleDays: 7, idleIncludeActive: true, restoreProtectHours: 24 })
+    assert.equal(fs.existsSync(dir), true, '保护期内不应被闲置规则删除')
+    let state = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.equal(typeof state.restored.rp1, 'number')
+    fs.writeFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'),
+      JSON.stringify({ version: 1, seen: {}, retry: {}, restored: { rp1: Date.now() - 25 * 3_600_000 } }))
+    await runOnce(home, { idleDays: 7, idleIncludeActive: true, restoreProtectHours: 24 })
+    assert.equal(fs.existsSync(dir), false, '保护期过期后应正常清理')
+    state = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.deepEqual(state.restored || {}, {}, '过期保护记录应被清理')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('无效保护正则失败关闭：不删任何会话并在 /state 报告 configErrors', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'bp1')
+    writeRegistry(home, ['session-bp1'])
+    writeState(home, { bp1: Date.now() - 25 * 3_600_000 })
+    const host = await startHost(home, { graceHours: 24, protect: { ids: ['['] } })
+    const before = fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8')
+    const st = await host.call('GET', '/auto-archive-cleaner/api/state')
+    assert.ok(st.payload.configErrors.length > 0)
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.payload.deleted, 0)
+    assert.equal(fs.existsSync(dir), true)
+    assert.equal(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'), before)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('preview 返回 planned 对象且零副作用；上限截断标为 defer', async () => {
+  const home = makeHome()
+  try {
+    const dirs = []
+    for (let i = 0; i < 3; i += 1) dirs.push(addSession(home, '--w--', `pv${i}`))
+    writeRegistry(home, ['session-pv0', 'session-pv1', 'session-pv2'])
+    const seen = {}
+    for (let i = 0; i < 3; i += 1) seen[`pv${i}`] = Date.now() - 25 * 3_600_000
+    writeState(home, seen)
+    const before = fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8')
+    const host = await startHost(home, { graceHours: 24, maxDeletesPerRun: 1, trashDays: 7, protectActiveMinutes: 0 })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/preview', {})
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.planned.count, 1)
+    assert.ok(r.payload.planned.bytes > 0)
+    assert.equal(r.payload.planned.toTrash, true)
+    assert.equal(r.payload.deleted, 0)
+    assert.equal(r.payload.details.filter((d) => d.action === 'delete').length, 1)
+    assert.equal(r.payload.details.filter((d) => d.action === 'defer').length, 2)
+    assert.equal(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'), before)
+    assert.ok(dirs.every((d) => fs.existsSync(d)))
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('手动删除注册表失败时返回 partial，文件已移走且记 pendingCleanup', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'mp1')
+    const prefix = path.join(home, 'storages')
+    fs.mkdirSync(prefix, { recursive: true })
+    fs.writeFileSync(path.join(prefix, 'workspace.json'), '{broken json')
+    const mod = await loadPlugin()
+    const res = mod.__test.manualDelete(pathsOf(home), ['mp1'], { trashDays: 7, protectActiveMinutes: 0 }, null)
+    assert.equal(res.deleted, 1)
+    assert.equal(res.ok, false)
+    assert.equal(res.partial, true)
+    assert.ok(Array.isArray(res.warnings) && res.warnings.length > 0)
+    assert.equal(fs.existsSync(dir), false)
+    const state = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.ok(state.pendingCleanup.includes('mp1'))
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('trash-purge：all 清掉全部直属残留（含损坏/临时），names 按名清理，非法入参 400', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const p = pathsOf(home)
+    const mod = await loadPlugin()
+    const t = mod.__test
+    const dir = addSession(home, '--w--', 'tp1')
+    const first = path.basename(t.moveToTrash(dir, p.trash, 'session-tp1', null))
+    assert.ok(first.length <= 50, '短条目标识不应拼接原路径')
+    assert.ok(t.listTrashEntries(p.trash).some((e) => e.name === first && e.legacy === false && e.valid))
+    const stale = path.join(p.trash, 'stray.tmp')
+    fs.writeFileSync(stale, 'x')
+    let bad = t.emptyTrash(p, { all: true, names: ['x'] }, null)
+    assert.equal(bad.ok, false)
+    bad = t.emptyTrash(p, { names: ['..'] }, null)
+    assert.equal(bad.ok, false)
+    let done = t.emptyTrash(p, { all: true }, null)
+    assert.equal(done.ok, true)
+    assert.equal(done.removed, 2)
+    assert.equal(fs.existsSync(stale), false)
+    assert.deepEqual(t.listTrashEntries(p.trash), [])
+
+    const dir2 = addSession(home, '--w--', 'tp2')
+    const second = path.basename(t.moveToTrash(dir2, p.trash, 'session-tp2', null))
+    done = t.emptyTrash(p, { names: [second] }, null)
+    assert.equal(done.ok, true)
+    assert.equal(done.removed, 1)
+    assert.deepEqual(t.listTrashEntries(p.trash), [])
+
+    const host = await startHost(home, {})
+    const r = await host.call('POST', '/auto-archive-cleaner/api/trash-purge', { names: ['a/b'] })
+    assert.equal(r.status, 400)
+    assert.equal(r.payload.ok, false)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('锁：存活 PID 的 11 分钟旧锁仍 409；死锁可回收', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    fs.mkdirSync(path.join(home, 'auto-archive-cleaner'), { recursive: true })
+    const lock = path.join(home, 'auto-archive-cleaner', 'run.lock')
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() - 11 * 60_000, token: 'live-owner' }))
+    const host = await startHost(home, {})
+    let r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.status, 409)
+    assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).token, 'live-owner')
+    fs.writeFileSync(lock, JSON.stringify({ pid: 2147483000, at: Date.now(), token: 'dead-owner' }))
+    r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.status, 200)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('POST /config：未知键、只填一端窗口、无效正则、错类型均 400 且不调用保存', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const cases = [
+      { unknownKey: 1 },
+      { runHoursStart: 3, runHoursEnd: -1 },
+      { protect: { ids: ['['], workspaces: [] } },
+      { graceHours: '24' },
+      { notifyWebhook: 'ftp://example.com' },
+      { __proto__: null, foo: 1 },
+    ]
+    for (const body of cases) {
+      const r = await host.call('POST', '/auto-archive-cleaner/api/config', body)
+      assert.equal(r.status, 400, JSON.stringify(body))
+      assert.equal(r.payload.ok, false)
+    }
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('白名单：titles 始终按正则匹配标题；workspaces 按字面量（含括号也不当正则）', async () => {
+  const home = makeHome()
+  try {
+    const wsPath = 'D:\\插件(旧)[1]+x'
+    const enc = (await loadPlugin()).__test.encodeWorkspaceDir(wsPath)
+    const dirA = addSession(home, enc, 'tt1')
+    const dirB = addSession(home, enc, 'tt2')
+    fs.mkdirSync(path.join(home, 'storages'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'storages', 'workspace.json'), JSON.stringify({
+      unit: { name: 'workspace', version: 2 }, global: { archivedSessionIds: ['session-tt1', 'session-tt2'] },
+      tables: { workspaces: { w: { path: wsPath, title: '重要项目 Alpha', sessionIds: ['session-tt1', 'session-tt2'] } } },
+    }))
+    writeState(home, { tt1: Date.now() - 25 * 3_600_000, tt2: Date.now() - 25 * 3_600_000 })
+    await runOnce(home, { graceHours: 24, protect: { titles: ['^重要项目\\s+Alpha$'], workspaces: [] } })
+    assert.equal(fs.existsSync(dirA), true, '标题正则命中应保护')
+    assert.equal(fs.existsSync(dirB), true)
+    await runOnce(home, { graceHours: 24, protect: { titles: [], workspaces: [wsPath] } })
+    assert.equal(fs.existsSync(dirA), true, '含括号的路径按字面量命中应保护')
+    await runOnce(home, { graceHours: 24, protect: { titles: [], workspaces: [] } })
+    assert.equal(fs.existsSync(dirA), false, '去掉保护后应可清理')
   } finally {
     cleanup(home)
   }

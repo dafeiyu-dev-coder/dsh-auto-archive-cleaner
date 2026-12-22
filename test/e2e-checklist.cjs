@@ -235,7 +235,7 @@ async function main() {
   await check('隔离区：移入 / 列出 / 恢复', async () => {
     const home3 = makeHome()
     const dir = addSession(home3, '--w--', 'trash1', 25 * H)
-    writeRegistry(home3, ['session-trash1'])
+    writeRegistry(home3, ['session-trash1'], { w1: { path: 'w', title: 'w', sessionIds: ['session-trash1'] } })
     writeState(home3, { trash1: Date.now() - 25 * H })
     const host5 = await startHost(home3, { graceHours: 0, trashDays: 7, protectActiveMinutes: 0 })
     await host5.call('POST', 'run', {})

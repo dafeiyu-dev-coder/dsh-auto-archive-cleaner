@@ -2,11 +2,11 @@
 
 ## 一句话
 
-把 DSH 的会话按规则自动清理：归档的等宽限期、太久没动的先归档、超容量按最旧清，删除前还能先进隔离区。
+把 DSH 的会话按规则自动清理：归档的等宽限期、太久没动的先归档、超容量按最旧清；删除前可先进隔离区，恢复后还有保护期，隔离区也能完整管理。
 
 ## 解决的问题
 
-DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日志（`~/.dsh/sessions/**`）和投影缓存都还在。长期使用下来，归档会话会越积越多，一个几百 MB 的会话目录被遗忘很久也无人清理。这个插件把「归档 → 等一等 → 真删」变成自动流程，同时提供闲置清理、容量上限和隔离区恢复。
+DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日志（`~/.dsh/sessions/**`）和投影缓存都还在。长期使用下来，归档会话会越积越多，一个几百 MB 的会话目录被遗忘很久也无人清理。这个插件把「归档 → 等一等 → 真删」变成自动流程，同时提供闲置清理、容量上限、隔离区恢复与恢复保护。
 
 ## 工作机制
 
@@ -15,59 +15,104 @@ DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日�
 - 读取 `~/.dsh/storages/workspace.json` 的 `global.archivedSessionIds`
 - **归档宽限**：第一次看到某个归档会话时只登记时间，满 `graceHours`（默认 24 小时）才删；未到期时会在日志、`/run` `/preview` 响应和面板里给出宽限期内的数量与最早到期时间
 - **自动归档**（可选）：超过 `autoArchiveDays` 天没写入的会话先加进归档集合，只改注册表、不动文件
-- **闲置删除**（可选，需 `idleIncludeActive: true`）：未归档会话超过 `idleDays` 天没写入就删
-- **容量上限**（可选）：会话总量超过 `maxTotalMB`/`maxTotalGB`，或磁盘剩余低于 `minFreeGB`，按最旧优先删
-- **隔离区**（可选）：`trashDays > 0` 时删除改为移进 `auto-archive-cleaner/trash`，保留 N 天后才真删，面板可一键恢复
-- 删除动作统一：删会话目录、从归档集合与各工作区 `sessionIds` 移除、删投影缓存、收走空的分组目录
+- **闲置删除**（可选，需 `idleIncludeActive: true`）：未归档会话超过 `idleDays` 天没写入就删；跳过当前会话、最近写入和恢复保护期内的会话
+- **容量上限**（可选）：会话总量超过 `maxTotalMB`/`maxTotalGB`，或磁盘剩余低于 `minFreeGB`，按最旧优先选；受保护或暂不可删的目标先跳过且不占释放额度，继续向后补选，直到达到差额或候选耗尽
+- **恢复保护**（可选，`restoreProtectHours` 默认 24 小时）：刚从隔离区恢复的会话在这段时间内不参与闲置、容量和自动归档选择；`0` 关闭。记录在状态文件的 `restored` 中，重启仍有效、过期自动清除；手动删除不受限制
+- **隔离区**（可选）：`trashDays > 0` 时删除改为移进 `auto-archive-cleaner/trash`，保留 N 天后才永久删除；`trashDays = 0` 时直接永久删除
+- 删除动作统一：处理会话目录（移入隔离区或删除）、从归档集合与各工作区 `sessionIds` 移除、删投影缓存、收走空的分组目录；失败会退避 30 分钟，注册表没写成功会记入 `pendingCleanup` 稍后补清
 - 写注册表前比对 mtime：宿主在本轮改过就跳过，下一轮再试，避免覆盖宿主写入
-- 白名单（`protect.ids` / `protect.workspaces`）命中的会话不会被自动删除
-- 单轮最多删 `maxDeletesPerRun` 个，失败会退避 30 分钟
+- 白名单（`protect.ids`、可选的 `protect.titles`、`protect.workspaces`）命中的会话不会被自动删除；保护正则写错时失败关闭，本轮暂停清理
+- 单轮最多删 `maxDeletesPerRun` 个（`0` 表示只观察）；定时清理同时受 `runHoursStart`/`runHoursEnd` 窗口限制
+
+### 隔离区布局
+
+- 新条目形如 `trash/<13位时间戳>__h<工作区路径sha256前8位>__<12位随机hex>/`。条目目录里直接放原会话目录内容，不再把原工作区名和会话 id 拼进长路径。
+- 同目录旁放清单 `trash/<条目名>.json`，内容为 `{ "version": 1, "at": <时间戳>, "workspace": <原工作区目录名>, "id": <原会话目录名/规范 id> }`。清单位于会话目录之外，恢复时不会进入会话目录。
+- 兼容旧格式 `时间__h工作区hex__id` 条目；旧条目没有 sidecar，恢复时按原逻辑读日志 header 还原裸 UUID/`session-` 前缀。
+- 清单损坏或目录名无法识别的条目会在列表里标为不可恢复（`valid: false` 和 `reason`），只能永久删除，不会让列表或整轮清理崩溃。
+- 过期清理按条目时间（缺失时按目录 mtime）与 `trashDays` 处理。手动清空隔离区会删除隔离区目录下的全部直属内容，包括旧格式、损坏残留、孤儿清单和临时文件，不受 `trashDays` 限制；不跟随符号链接，也不碰 `sessions/`、`workspace.json`、投影缓存或 `state.json`。永久删除不进系统回收站，不可恢复。
 
 ## 配置项
 
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `true` | 总开关；关闭后停止定时清理，手动按钮仍可用 |
-| `intervalMinutes` | `10` | 检查间隔（分钟），上限 10080 |
-| `startupDelaySeconds` | `30` | DSH 启动后延迟多久先跑一轮 |
-| `graceHours` | `24` | 归档后保留多少小时才删除，`0` 表示下一轮就删 |
+| `intervalMinutes` | `10` | 检查间隔（分钟），范围 1～10080 |
+| `startupDelaySeconds` | `30` | DSH 启动后延迟多久先跑一轮，范围 0～86400 |
+| `graceHours` | `24` | 归档后保留多少小时才删除，范围 0～87600，`0` 表示下一轮就删 |
+| `restoreProtectHours` | `24` | 恢复后保护小时数，范围 0～87600；`0` 关闭。保护期内不参与闲置、容量和自动归档选择，仍可手动删除；与 `graceHours` 独立 |
 | `autoArchiveDays` | `0` | 大于 0 时，这么多天没动的会话先移进归档（不删文件） |
 | `idleDays` | `0` | 闲置删除天数，需配合 `idleIncludeActive` |
 | `idleIncludeActive` | `false` | 是否允许闲置规则删除未归档会话 |
-| `keepRecent` | `0` | 最近 N 个会话不按闲置/容量规则删 |
-| `trashDays` | `0` | 大于 0 时删除先移进隔离区，保留这么多天 |
-| `maxTotalMB` / `maxTotalGB` | `0` | 会话总量上限，GB 优先于 MB，0 为关闭 |
+| `keepRecent` | `0` | 最近写入的 N 个会话不被闲置、容量、自动归档规则选中，范围 0～1000 的整数 |
+| `trashDays` | `0` | 大于 0 时删除先移进隔离区并在那里保留这么多天；`0` 直接永久删除，不走隔离区 |
+| `maxTotalMB` / `maxTotalGB` | `0` | 会话总量上限，GB 优先于 MB，`0` 为关闭 |
 | `minFreeGB` | `0` | 磁盘剩余下限，低于它开始清理 |
-| `maxDeletesPerRun` | `50` | 单轮最多删几个，`0` 表示只观察 |
-| `dryRun` | `false` | `true` 时只写日志，不删任何文件 |
-| `protect` | 空 | 白名单：`ids` 按正则，`workspaces` 按路径字面量或标题正则 |
-| `runHoursStart` / `runHoursEnd` | `-1` | 定时清理的执行窗口，`-1` 表示全天 |
-| `protectActiveMinutes` | `5` | 删除前保护：会话目录这么多分钟内有写入就跳过本轮；`0` 关闭 |
-| `notifyWebhook` | 空 | 每轮有删除时向该地址 POST 一段 JSON 摘要；失败只记日志 |
+| `maxDeletesPerRun` | `50` | 单轮最多处理几个，`0` 表示只观察 |
+| `dryRun` | `false` | 定时清理时 `true` 只写日志，不删任何文件、不做自动归档；「立即清理」会忽略它 |
+| `protect.ids` | `[]` | 会话 id 正则数组（不区分大小写）；无效正则保存时拒绝，手写无效则失败关闭 |
+| `protect.titles` | 可选 | 工作区标题正则数组（不区分大小写）；只读保护，不写回标题。无效正则保存时拒绝，手写无效则失败关闭 |
+| `protect.workspaces` | `[]` | 工作区路径**字面量**数组；不区分大小写、`/` 与 `\` 等价、去除末尾分隔符；括号、点、加号等不作正则解释 |
+| `runHoursStart` / `runHoursEnd` | `-1` | 定时清理的执行窗口。合法值只有两端均为 `-1`（全天），或两端均为 `0..23` 的整数；`start === end` 表示全天。只填一端、小数、字符串或越界会被保存接口以 400 拒绝 |
+| `protectActiveMinutes` | `5` | 删除前保护：会话目录这么多分钟内有写入就跳过；`0` 关闭，范围 0～1440 |
+| `notifyWebhook` | 空 | 每轮有删除时向该地址 POST 一段 JSON 摘要；仅支持 http(s)，失败只记日志 |
 | `notifyWebhookIncludeIds` | `false` | 为 `true` 时摘要里附带被删会话 id（默认只发计数） |
-| `home` / `sessionsRoot` | 自动探测 | 多台机器或多数据目录时显式指定 |
+| `home` / `sessionsRoot` | 自动探测 | 多台机器或多数据目录时显式指定；只写在配置文件中，不属于保存接口白名单 |
 
-在 profile 的 `cordis.patch.yml` 里以同 id 覆盖即可，也可以在设置面板里改。
+在 profile 的 `cordis.patch.yml` 里以同 id 覆盖即可，也可以在设置面板里改。保存接口只合并白名单字段，校验类型、数值范围、整数项、保护正则、Webhook URL 和执行窗口；未知字段、数组、`null`、`protect` 的未知子字段、`home`/`sessionsRoot` 等存储字段都会被拒绝。
+
+白名单示例：
+
+```yaml
+protect:
+  ids: ['^session-important\d+$']
+  titles: ['^重要项目']      # 可选
+  workspaces:
+    - 'D:\work\notes(2026)'  # 字面量，含括号也按原样匹配
+```
+
+`ids` 同时匹配归一化 id 与 `session-` 前缀形式；`titles` 只用于读取工作区标题做匹配，不会修改标题或写回注册表。手写配置里的无效 `ids`/`titles` 正则会暂停本轮所有清理（失败关闭），并在 `/state` 的 `configErrors` 中列出，不会悄悄退化成“不匹配”。
 
 ## 安全边界
 
 - 归档会话只走宽限期删除，不会因为闲置规则提前被删
 - 闲置删除默认关闭，必须显式打开 `idleIncludeActive`
-- 白名单命中的会话不会被自动删除；手动删除不受白名单限制（由用户明确选择）
-- 隔离区优先：`trashDays > 0` 时删除可恢复，过期才真删
-- 手动「立即清理」和「删除所选」需要点两次确认；手动删除「删除所选」同样跳过当前正在使用的会话（返回 `skippedCurrent`），即使已经确认
-- 投影缓存按会话真实目录名清理（不误删另一个会话的裸 UUID 缓存）；工作区白名单在自动归档阶段和归档清理阶段都会应用
-- 写注册表前做 mtime 守卫；跨进程有 `run.lock`，避免两个实例互抢
-- 删除前双保险：会话目录 `protectActiveMinutes` 分钟内有写入、或宿主给出的当前会话 id 命中，本轮一律跳过
-- 面板接口以 `auth: 'required'` 注册到 DSH 0.3 的 WebServer，由宿主在进入 handler 之前做准入
-  （要求已登录的浏览器会话 / 存活 Peer）；插件不再读 `connection.requestRejection`，也不自行按回环地址放行
+- **白名单**：`ids` 和可选的 `titles` 始终按正则处理，`workspaces` 始终按路径字面量处理；保存时拒绝无效正则，手写无效正则失败关闭并暂停清理
+- **隔离区优先**：`trashDays > 0` 时删除先移入隔离区，过期才永久删除；`trashDays = 0` 时直接永久删除。手动清空隔离区、手动永久删除单个条目和清空后均不可恢复，不进系统回收站
+- **恢复保护期**：恢复成功后记录在 `state.restored`（规范化 id → 恢复时间）；保护期内闲置、容量、自动归档都会跳过它，过期自动清掉。它不阻止用户手动删除
+- **恢复必须完成注册表挂回**：恢复时把「取消归档 + 重新加入对应工作区 `sessionIds` + 保留原始 id」合并为一次带 mtime 守卫和临时文件改名的注册表更新；只有更新成功才返回 `ok:true, reattached:true`。注册表无对应工作区、写入冲突或失败时，把会话目录放回隔离区原条目并返回失败，不恢复一半。恢复成功会清掉该 id 的 `seen`、`retry`、`pendingCleanup` 并写入恢复保护时间；如果状态文件写入失败，目录和注册表已恢复，但仍返回 `warning` 提示保护期没写入。`pendingCleanup` 补清前若目录已重新出现则撤销待清理，避免把刚恢复的会话再注销
+- **预览与执行同一套规划**：`/preview` 按已保存配置、零副作用、不包含未保存的表单修改；已归档会话的宽限/退避、白名单、恢复保护、最近写入、当前会话、孤儿目录和单轮上限都在只读规划阶段分类。`planned` 是 `{ count, bytes, toTrash }` 对象；预览的 `deleted`/`bytes` 为 0，`details` 中仅计划批次标为 `delete`，跳过和延后分别标为 `skip`/`defer`。执行前会重查活跃时间和当前会话，预览后发生的真实写入会转为跳过
+- **立即清理的语义**：「立即清理」按已保存配置执行，忽略 `dryRun` 与执行窗口，但仍遵守白名单、宽限期、`keepRecent`、恢复保护期、活跃/当前会话保护、隔离区规则及单轮上限
+- **删除所选的语义**：「删除所选」由用户主动选择，绕过白名单、`keepRecent`、单轮上限和执行窗口，但仍跳过当前正在使用的会话、`protectActiveMinutes` 内有写入的会话以及没有日志的孤儿目录，并遵守 `trashDays` 的隔离规则；手动删除同样忽略 `dryRun`
+- **手动删除部分失败**：目录已删除或移走但注册表/状态没写成功时，清掉相关 `seen`/`retry`/`restored` 并记入 `pendingCleanup`，返回 `ok:false, partial:true, warnings:[...]`（HTTP 200，表示请求已处理），界面明确提示「文件已处理，但注册表稍后重试」；成功时同样清理 `seen`/`retry`/`restored`
+- **白名单不绕过安全底账**：容量补选时，受保护、孤儿、恢复保护期、退避中、当前会话和最近写入的候选只记原因，不占释放额度
+- **投影缓存**：按会话真实目录名清理；只有目录已不在时才回退尝试裸 UUID/`session-` 两种命名，避免误删另一个会话的缓存；工作区白名单在自动归档阶段和归档清理阶段都会应用
+- **注册表写入**：mtime 守卫加临时文件改名；跨进程有 `run.lock`。锁文件是 `{ pid, at, token }`，持有者 PID 存活时无论锁多久都只返回 409、绝不按时间抢占；只有 PID 不存在/已退出才回收，回收前重新核对，释放时只在 token 仍属于自己时删除。`doctorScan`/`doctorFix` 使用同一存活判定
+- **删除前双保险**：会话目录 `protectActiveMinutes` 分钟内有写入、或环境变量给出的当前会话 id 命中，一律跳过
+- **不跟随符号链接**：清空或按名清理隔离区不通过链接删到隔离区外；`names` 只接受隔离区直属短条目名，不能包含 `/`、`\` 或路径穿越
+- **事务性移入**：移入隔离区先写 sidecar 清单再改名会话目录；同盘用原子改名，跨盘复制后再删源，失败清理半成品和清单并保留源会话
+- **认证**：面板接口以 `auth: 'required'` 注册到 DSH 0.3 的 WebServer，由宿主在进入 handler 前做准入（要求已登录的浏览器会话 / 存活 Peer）；插件不自行按回环地址放行
 - 任何异常只记日志，不影响 DSH 主体
+
+## HTTP 接口
+
+以下接口注册在 `/auto-archive-cleaner` 前缀下，路径形如 `/auto-archive-cleaner/api/<action>`，沿用宿主鉴权。POST 请求要求 `Content-Type` 包含 `application/json`；否则返回 415。JSON 请求体解析失败返回 400，超过 1 MB 返回 413；接口要求对象的（如 `/config`）传入数组、`null` 等非对象返回 400。清理/删除/恢复/清空接口共享 `run.lock`，锁被占用时返回 409。
+
+- `GET /auto-archive-cleaner/api/state`：返回 `{ ok, config, home, lastSummary, configErrors }`。`config` 包含 `restoreProtectHours`、`protect.titles` 等生效配置；`configErrors` 列出当前手写保护正则错误，非空表示清理失败关闭。
+- `POST /auto-archive-cleaner/api/run`、`POST /auto-archive-cleaner/api/preview`：`/preview` 使用已保存配置且零持久副作用，`/run` 实际执行并忽略 `dryRun` 与执行窗口。响应含 `ok, logs, dryRun, deleted, bytes, planned, details, reasons, inGrace, nextDueAt`。`planned` 是 `{ count, bytes, toTrash }` 对象，不再是数字；预览的 `deleted`/`bytes` 为 0，`details` 只把计划批次标成 `delete`，其余为 `skip`/`defer`。
+- `POST /auto-archive-cleaner/api/config`：只接受已知配置键及正确类型，`protect` 结构为 `{ ids, titles, workspaces }`（`titles` 可省略）；按显式白名单校验并只合并已知键，拒绝未知字段（包括 `__proto__`）、存储/路径字段、数组、`null`、错误类型、无效正则和非法执行窗口，校验失败时不调用配置保存。成功返回 `{ ok: true }`；失败返回 400 和 `{ ok: false, error, errors }`。
+- `POST /auto-archive-cleaner/api/delete`：请求体 `{ ids: [会话id...] }`，返回 `ok, partial, deleted, bytes, skipped, skippedCurrent, orphan, failed, ghostsRemoved, cached, registry, pendingCleanup, logs, warnings, error?`。部分成功（文件已处理但注册表/状态没写成功）仍为 HTTP 200，响应可为 `ok:false, partial:true, warnings:[...]`，不回滚为“完全成功”。
+- `POST /auto-archive-cleaner/api/restore`：请求体 `{ name: "<隔离区条目名>" }`。注册表挂回成功后才返回 `ok:true, reattached:true`（以及 `dest, id, legacy, warning?`）；否则回滚会话目录到隔离区并返回失败（`ok:false`，可带 `rolledBack` 与 `error`）。
+- `GET /auto-archive-cleaner/api/trash`：返回 `{ ok, items, totalItems, legacy, totalBytes }`。条目含 `name, id, workspace, ageDays, at, size, legacy, valid`，其中 `at` 是移入时间（毫秒时间戳，缺失时取目录 mtime）；损坏/无法识别的条目标为 `valid:false` 并带 `reason`，`id`/`workspace` 用占位文本。
+- `POST /auto-archive-cleaner/api/trash-purge`：请求体二选一：`{ "all": true }` 清空隔离区全部直属内容；`{ "names": ["<直属短条目名>", ...] }` 按名清理枚举到的直属目录（只接受不含路径分隔符的名称，单次最多 5000 个）。返回 `{ ok, removed, bytes, failed: [{ name, error }], logs, error? }`；全部成功返回 HTTP 200，参数错误返回 400；删除过程中部分失败返回 HTTP 500、`ok:false`，但仍返回已删除的 `removed`/`bytes` 和失败列表；占用锁返回 409。永久删除不进系统回收站，不受 `trashDays` 限制，不可恢复；`all:true` 还会清掉旧格式、损坏残留、孤儿清单和临时文件，不跟随符号链接，也不碰 `sessions/`、`workspace.json`、投影缓存或 state。
+- `GET /auto-archive-cleaner/api/stats`：返回 `sessions, archived, totalBytes, oldest, newest, freeBytes, trashItems, trashBytes, invalidTrashItems`；`trashItems` 统计隔离区真实目录条目（含旧格式和损坏项），`invalidTrashItems` 统计其中不可恢复的数量。
+- 其它面板接口：`GET /history`、`GET /candidates`（最多 100 条）、`GET /doctor`、`POST /fix`、`POST /notify-test`。
 
 ## 适用场景
 
 - 有「看完就归档」习惯、又不希望归档会话永远占磁盘的 DSH 用户
 - 会话多、日志体积大的长期使用者
-- 想按容量自动控制磁盘占用，同时保留误删恢复能力的人
+- 想按容量自动控制磁盘占用，同时保留误删恢复能力，并希望恢复后不被下一轮立刻清理的人
 
 ## 安装
 
@@ -77,13 +122,27 @@ dsh plugin --profile <profile> add dsh-auto-archive-cleaner
 
 ## 排查
 
-- 没生效：先看 `global.archivedSessionIds` 是否非空，或确认总开关与执行窗口
-- 想先观察：把 `dryRun` 设为 `true`，日志里会出现 `[dryRun] 将删除 ...`
-- 闲置规则不生效：确认 `idleIncludeActive: true`
-- 一直不删：先看面板「本次没有删除」或上一轮结果里的宽限期数量／最早到期时间，再检查 `state.json` 的首次出现时间和退避记录
-- 面板读不到配置：确认插件版本 ≥ 1.10.5（总开关关闭时接口仍在线）
+- 没生效：先看 `global.archivedSessionIds` 是否非空，或确认总开关、执行窗口与保存的值；窗口只接受两端均为 `-1` 或均为 `0..23` 的整数
+- 想先观察：把 `dryRun` 设为 `true`；定时清理只写日志，但「立即清理」会忽略 `dryRun`
+- 闲置规则不生效：确认 `idleIncludeActive: true`；刚恢复的会话在 `restoreProtectHours` 保护期内不参与自动清理
+- 一直不删：先看面板「本次没有删除」或上一轮结果里的宽限期数量／最早到期时间，再检查 `state.json` 的首次出现时间、`restored` 和退避记录，以及 `/state` 的 `configErrors` 是否说明保护正则无效
+- 保存配置返回 400：看响应里的 `error`/`errors`，常见原因是未知字段、半开窗口、字符串数字或无效的 `ids`/`titles` 正则
+- 请求返回 413/415：分别检查请求体是否超过 1 MB、`Content-Type` 是否为 `application/json`
+- 隔离区条目无法恢复：损坏清单或无法识别的条目会显示原因；它们不能恢复，只能永久删除或清空隔离区
+- 清理/删除返回 409：另一个进程或本轮清理仍持有 `run.lock`；只要锁里的 PID 仍存活就不会按时间抢占，等它结束再试
+- 面板读不到配置：确认插件版本 ≥ 1.10.5（总开关关闭时接口仍在线）；读取失败时面板会显示错误与重试，不会显示成空隔离区
 
 ## 更新记录
+
+### 1.12.0
+
+- **隔离区管理**：新增 `POST /auto-archive-cleaner/api/trash-purge`，支持按直属条目名或 `{ all: true }` 永久清理，不受 `trashDays` 限制、不进系统回收站、不跟随符号链接，也不碰会话、注册表、缓存和状态。`/trash` 支持列出新旧格式与损坏条目并给出总占用；面板可展开全部隔离区条目、逐个恢复或永久删除，并可在两段确认后清空整个隔离区。
+- **隔离区新布局**：新条目使用短目录名 `trash/<13位时间戳>__h<工作区sha256前8位>__<12位随机hex>/`，原会话内容直接放入其中；清单改为同目录旁的 sidecar `trash/<条目名>.json`（`{ version: 1, at, workspace, id }`），不进入会话目录，恢复时也不会带进 DSH 数据目录。继续兼容旧 `时间__h工作区hex__id` 条目；损坏或无法识别的条目列为不可恢复，清空时会连同旧残留、孤儿清单和临时文件一起清除。
+- **恢复保护期**：新增配置 `restoreProtectHours`（0～87600，默认 24，0 关闭）；恢复成功的会话被记入 `state.restored`，保护期内不参与闲置、容量和自动归档选择，仍允许手动删除，记录持久化且过期自动清理。
+- **删除失败与恢复一致性**：恢复时在一次带 mtime 守卫的注册表更新中取消归档、加入工作区 `sessionIds` 并保留原始 id，成功才返回 `ok:true, reattached:true`；失败回滚到隔离区，成功清掉 `seen`/`retry`/`pendingCleanup` 并写入恢复保护。手动删除若文件已处理但注册表/状态失败，返回 `ok:false, partial:true, warnings` 并记录 `pendingCleanup`，不再伪装完全成功。
+- **白名单与配置校验**：`protect.ids` 和可选的 `protect.titles` 始终按不区分大小写的正则处理，`protect.workspaces` 一律按路径字面量处理（大小写不敏感、`/` 与 `\` 等价、去尾分隔符），不再根据是否含反斜杠猜测。无效保护正则保存时拒绝；手写配置中的无效正则失败关闭，本轮暂停清理并在 `/state` 的 `configErrors` 报告。`/config` 按显式白名单校验字段、类型、范围、正则和 Webhook URL，错误返回 400 和 `error`/`errors`；窗口只接受两端均 `-1` 或均 `0..23` 整数，`start === end` 为全天。
+- **预览、容量与请求错误**：预览与真实执行共用只读规划，预览按已保存配置、零副作用且不包含未保存修改；`/run` 与 `/preview` 的 `planned` 改为 `{ count, bytes, toTrash }` 对象，预览的 `deleted`/`bytes` 为 0，`details` 仅计划批次为 `delete`、跳过/延后为 `skip`/`defer`。容量规则遇到白名单、恢复保护、活跃、当前会话、退避或孤儿候选时只记原因并继续补选后面可删的候选。无效 JSON 返回 400、请求体超过 1 MB 返回 413、非对象返回 400、错误 `Content-Type` 返回 415。
+- **锁与面板可靠性**：锁文件带随机 owner token，PID 存活时无论多久都不抢占并返回 409，只有 PID 不存在/退出才回收，释放只删自己的锁，doctor 使用同一判定。面板隔离区全部展开、候选最多 100 条可展开；清理、恢复、删除所选和两种隔离区删除都需两段确认，清空显示大号警告；加载失败显示错误和重试而不是空列表；刷新动态数据不覆盖未保存的表单，并明确提示预览/清理按已保存配置。文案区分移入隔离区、永久删除与恢复保护期，`trashDays=0` 时明确提示直接永久删除。
 
 ### 1.11.6
 

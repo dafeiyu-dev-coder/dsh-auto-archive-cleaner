@@ -1,17 +1,33 @@
 # dsh-auto-archive-cleaner
 
-> Clean up DSH sessions on your rules: archived ones after a grace period, idle ones moved to the archive first, and the oldest removed when a size limit is hit — with an optional trash you can restore from.
+> Clean up DSH sessions on your rules: archived ones after a grace period, idle ones moved to the archive first, and the oldest removed when a size limit is hit — with an optional trash you can restore from and a post-restore protection period.
 
 DSH's "archive" only moves a session into the archived set; the session data stays on disk and keeps growing. This plugin checks on a timer, deletes what has been archived long enough, and can also clean idle sessions and enforce disk limits, with a whitelist, trash and a settings panel.
 
 > Compatibility: 1.11.4 targets DSH 0.3 (`engines.dsh: ^0.3.0-rc.4`, verified on 0.3.0-rc.4). Hosts still on 0.2.x should keep using 1.11.3.
 > 1.11.5 fixes real-DSH 0.3 data issues: raw-UUID sessions keep their original id when auto-archived or restored (a `session-` prefix is no longer forced), legacy trash entries recover it from the log header, workspace directory encoding matches the host exactly, `^session-` whitelist patterns work, and the `notifyWebhookIncludeIds` toggle is no longer reset on save.
+> 1.11.6 fixes cleanup accuracy against real DSH data: projection caches are removed using the session's real directory name (with a fallback for ghost caches), skipped in-grace sessions report how many remain and the earliest due time, manual deletion skips the current session, the workspace whitelist applies during auto-archiving, and settings load errors are shown.
+> 1.12.0 adds full trash management (restore, permanent delete per entry, empty trash) and a restore protection period (`restoreProtectHours`, default 24 hours); saves validate fields, types, ranges and regexes. It fixes whitelist regex/path-literal semantics, fail-closed invalid protection config, quota backfilling after protected candidates, preview/execution planning consistency, atomic registry reattachment with rollback on restore, partial manual deletion (`partial`), live-process locks being preempted by age, and request-body error codes. New trash entries use short directory names with sidecar manifests while remaining compatible with legacy entries.
 
-Unlike plugins that only add manual delete buttons, cleanup here runs **on a schedule**: every run is logged, the panel lets you **preview** candidates, inspect **history** and **stats**, **restore** from the trash with one click, and **configure** every rule.
+### Restore protection and trash management
+
+`restoreProtectHours` (0–87600, default 24, 0 disables it) only protects sessions just restored from the trash: while it is active they are not selected by idle, quota or auto-archive rules, but manual deletion is still allowed. The protection record lives under `restored` in the state file, survives restarts, and is cleaned up after expiry. It is separate from the archive grace period `graceHours`.
+
+With `trashDays > 0`, cleanup or manual deletion moves the session directory into the trash. A new entry is a short directory `trash/<13-digit timestamp>__h<first 8 chars of the workspace path hash>__<12 random hex chars>`, holding the original session directory contents directly; a sidecar manifest `trash/<entry name>.json` stores `{ version: 1, at, workspace, id }` next to it. The manifest is outside the session directory and is never restored into it. Legacy entries named `time__h<workspace hex>__id` remain readable, restorable and subject to expiry. Entries with a corrupt manifest or an unrecognized directory name are listed as unrecoverable and can only be permanently deleted.
+
+The panel lists every trash entry and its size, and supports restoring one entry, permanently deleting one entry, and emptying the whole trash (neither delete path uses the system Recycle Bin, and neither is recoverable). Emptying removes every direct child of the trash directory, including legacy entries, corrupt leftovers, orphaned manifests and temporary files, regardless of `trashDays`. With `trashDays = 0` there is no trash step: deletion is immediately permanent.
+
+### Run window
+
+`runHoursStart` / `runHoursEnd` limit scheduled cleanup to a time window (for example `2` to `6`); the window may cross midnight. The only valid forms are both sides `-1` (all day), or both sides integers in `0..23`; `start === end` also means all day. Leaving just one side unset, using decimals or strings, or going out of range is rejected with 400 by the save API. Clicking “Clean now” manually is not limited by the window.
+
+Unlike plugins that only add manual delete buttons, cleanup here runs **on a schedule**: every run is logged, the panel lets you **preview** candidates, inspect **history** and **stats**, **restore** from the trash, and **configure** every rule.
 
 ## Settings panel
 
-After installing, a "Auto archive cleaner" section appears in DSH Settings with checkboxes and number fields for the master switch, dryRun, grace period, idle days, whitelist, trash retention, per-run cap and keepRecent. Saving reloads the plugin; no YAML editing needed.
+After installing, a "Auto archive cleaner" section appears in DSH Settings with checkboxes and number fields for the master switch, dryRun, grace period, restore protection, idle days, whitelist, trash retention, size limits, run window, per-run cap and keepRecent. It also provides stats, history, full trash management and manual-cleanup candidates. Saving reloads the plugin; no YAML editing needed.
+
+Both the trash list and the candidate list can be expanded to show everything (the candidates endpoint returns at most 100 items). Cleanup, restore, “Delete selected”, permanent deletion and emptying the trash all require a two-step confirmation, with a large warning before emptying. A failed load is shown as an error with a retry action, never as an empty trash; previewing or cleaning refreshes dynamic data without overwriting unsaved form edits.
 
 ## What it does
 
@@ -19,7 +35,7 @@ Each round (every 10 minutes by default, with one run 30s after DSH starts):
 
 1. Reads `global.archivedSessionIds` from `~/.dsh/storages/workspace.json`
 2. For sessions archived longer than the grace period (24h by default):
-   - deletes the session directory `~/.dsh/sessions/<workspace>/<session>/`
+   - moves the session directory `~/.dsh/sessions/<workspace>/<session>/` into the trash when `trashDays > 0`, otherwise deletes it permanently
    - removes the id from `archivedSessionIds` and from each workspace's `sessionIds`
    - deletes the projection cache `session_projcache/sessions/<id>.json`
    - prunes workspace group directories left empty
@@ -29,10 +45,14 @@ Each round (every 10 minutes by default, with one run 30s after DSH starts):
 
 - Archived sessions follow the grace period: the first time one is seen only its timestamp is recorded; deletion waits for `graceHours`.
 - Non-archived sessions are left alone unless `idleIncludeActive` is true, and size rules only apply when a limit is configured.
-- **Whitelist**: entries in `protect.ids` / `protect.workspaces` are never deleted automatically.
-- **Trash**: with `trashDays > 0`, deletions move to a trash folder first and can be restored from the panel.
-- **dryRun**: set `true` to log what would be deleted without deleting anything.
+- **Whitelist**: `protect.ids` and the optional `protect.titles` are always case-insensitive regular expressions; `protect.workspaces` entries are always literal paths (case-insensitive, `/` and `\` equivalent, trailing separators ignored), never guessed as regexes. Invalid `ids`/`titles` regexes are rejected on save; an invalid regex written directly in the config fails closed: the round pauses all cleanup and reports the error in `/state`'s `configErrors`. `titles` is read-only protection and is never written back.
+- **Trash**: with `trashDays > 0`, deletions move to the trash first, expire there, and can be restored or manually purged from the panel. With `trashDays = 0` they are permanently deleted immediately. Emptying the trash is irreversible and is not limited by `trashDays`.
+- **Restore protection**: a successfully restored session is not selected by idle, quota or auto-archive rules for `restoreProtectHours`; manual deletion is not blocked by this period.
+- **dryRun**: for scheduled cleanup, `true` logs what would be deleted without deleting anything. “Clean now” uses the saved configuration and ignores both `dryRun` and the run window.
 - **Never clobbers the host**: the registry write is guarded by an mtime check; if DSH wrote it in the meantime, the round is skipped and retried later.
+- **Preview and planning**: preview uses the saved configuration, excludes unsaved edits and has no side effects. Entries marked `delete` are only the planned batch; execution rechecks active/current sessions before acting. “Clean now” still obeys the whitelist, grace period, `keepRecent`, restore protection, active/current-session protection and the per-run cap.
+- **No age-based lock stealing**: `run.lock` stores a PID, timestamp and random owner token. While that PID is alive the lock is never preempted and requests receive 409; it is reclaimed only after the process is gone, and releasing it only removes the caller's own lock.
+- **Manual deletion limits**: “Delete selected” still skips the current session and sessions written within `protectActiveMinutes`; it bypasses the whitelist, `keepRecent`, run window and per-run cap, while still following the `trashDays` isolation rule.
 - All errors are logged, never propagated into DSH.
 
 ## Configuration
@@ -49,14 +69,16 @@ Override by id in the profile's `cordis.patch.yml`:
     autoArchiveDays: 0
     idleDays: 0
     idleIncludeActive: false
-    keepRecent: 0
+    keepRecent: 0          # most recently written N are never picked by idle, quota or auto-archive rules
     trashDays: 0
+    restoreProtectHours: 24
     maxTotalMB: 0
     maxTotalGB: 0
     minFreeGB: 0
     protect:
       ids: ['^session-important']
-      workspaces: ['Work notes']
+      titles: ['^Important project']   # optional; read-only title protection
+      workspaces: ['D:\work\notes(2026)']  # literal path, not a regex
     maxDeletesPerRun: 50
     dryRun: false
     # runHoursStart: 2
@@ -70,10 +92,12 @@ Several rules can run together:
 
 1. **Archive grace** — delete `graceHours` after the session enters the archived set, so an accidental archive stays recoverable.
 2. **Idle delete** — needs both `idleDays` and `idleIncludeActive: true`; it only handles non-archived sessions.
-3. **Size limits** — with `maxTotalMB`/`maxTotalGB` or `minFreeGB`, the oldest sessions are removed until the limit is met.
+3. **Size limits** — with `maxTotalMB`/`maxTotalGB` or `minFreeGB`, the oldest sessions are removed until the limit is met. Protected candidates are skipped without consuming the quota, and later deletable candidates are selected to fill the gap.
 4. **Auto archive** — with `autoArchiveDays > 0`, old sessions are moved into the archived set first (files kept).
 
 Try `dryRun: true` for a day and read the "would delete" list before switching it off.
+
+`protect.titles` is optional. `ids` and `titles` are always case-insensitive regular expressions; `workspaces` entries are always literal paths. The save API rejects invalid regexes, unknown keys, wrong types and invalid run windows; an invalid protection regex placed directly in the config file pauses cleanup until it is fixed.
 
 The data directory is resolved as `DSH_HOME` → the parent of `DSH_PROFILE_DIR` → `~/.dsh`. When the host has no `storages/workspace.json`, the plugin logs one line and skips instead of failing.
 
@@ -93,7 +117,7 @@ dsh plugin --profile <profile> add link:<absolute path>
 
 - DSH's archive set has no timestamp, so the plugin keeps its own first-seen record in `~/.dsh/auto-archive-cleaner/state.json`. Sessions archived before the plugin was installed start their 24h window when the plugin first sees them.
 - A running DSH host may rewrite the archive list from memory; the next round cleans it again, and a restart settles it.
-- Deletion is permanent — that is why the grace period exists. Raise `graceHours` to be more conservative.
+- Deletion with `trashDays = 0`, expired trash entries, permanent deletion of a trash entry and “Empty trash” are permanent and do not use the system Recycle Bin. Raise `graceHours` and keep a positive `trashDays` to be more conservative.
 
 ## License
 
