@@ -1,0 +1,389 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const { spawnSync } = require('node:child_process');
+const { buildClient, SOURCE_FILES, OUTPUT } = require('../scripts/build-client.cjs');
+
+const ROOT = path.resolve(__dirname, '..');
+const SRC_DIR = path.join(ROOT, 'client-src');
+const CLIENT = path.join(ROOT, 'client.js');
+const BUILD_SCRIPT = path.join(ROOT, 'scripts', 'build-client.cjs');
+const read = (file) => fs.readFileSync(file, 'utf8');
+const client = read(CLIENT);
+const sources = SOURCE_FILES.map((name) => read(path.join(SRC_DIR, name)));
+const allSources = sources.join('\n');
+// vm 创建的对象/数组有另一套原型；断言前转成宿主 realm 的普通数据。
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+function loadPure(fileName, names) {
+  const sandbox = { URL };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    read(path.join(SRC_DIR, fileName)) + '\n;globalThis.__aac = { ' + names.join(', ') + ' };',
+    sandbox,
+    { filename: fileName }
+  );
+  return sandbox.__aac;
+}
+
+function findNode(node, predicate) {
+  if (node == null) return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findNode(child, predicate);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof node !== 'object') return null;
+  if (predicate(node)) return node;
+  return findNode(node.props && node.props.children, predicate);
+}
+
+test('client.js 由 client-src 生成且与 --check 同步', () => {
+  assert.equal(OUTPUT, CLIENT);
+  assert.ok(client.startsWith('// 由 scripts/build-client.cjs 生成，请勿手改'), '产物顶部应有两句生成说明');
+  assert.equal(buildClient(), client);
+
+  const result = spawnSync(process.execPath, [BUILD_SCRIPT, '--check'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /同步/);
+});
+
+test('--check 在产物过期时退出 1 并说明需要重新生成', (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-build-check-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(temp, 'scripts'));
+  fs.mkdirSync(path.join(temp, 'client-src'));
+  fs.copyFileSync(BUILD_SCRIPT, path.join(temp, 'scripts', 'build-client.cjs'));
+  for (const name of SOURCE_FILES) {
+    fs.copyFileSync(path.join(SRC_DIR, name), path.join(temp, 'client-src', name));
+  }
+  fs.writeFileSync(path.join(temp, 'client.js'), '// stale output\n', 'utf8');
+
+  const result = spawnSync(process.execPath, [path.join(temp, 'scripts', 'build-client.cjs'), '--check'], {
+    cwd: temp,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /不同步/);
+  assert.match(result.stderr, /build-client\.cjs/);
+  assert.equal(read(path.join(temp, 'client.js')), '// stale output\n', '--check 不应改写产物');
+});
+
+test('在 vm 中捕获 ModuleLoader 注册，factory 只定义组件并可注册 settings.section', () => {
+  const captured = [];
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(config) {
+          captured.push(config);
+        },
+      },
+    },
+  };
+  vm.runInNewContext(client, sandbox, { filename: 'client.js' });
+  assert.equal(captured.length, 1);
+  const config = captured[0];
+  assert.equal(config.id, 'dsh-auto-archive-cleaner');
+  assert.equal(typeof config.factory, 'function');
+
+  function createElement(type, props, ...children) {
+    return { type, props: Object.assign({}, props, { children: children.length <= 1 ? children[0] : children }) };
+  }
+  class Component {
+    constructor(props) {
+      this.props = props || {};
+    }
+  }
+  // Intentionally no hooks: calling the factory must only define components.
+  const plugin = config.factory((name) => {
+    assert.equal(name, 'react');
+    return { createElement, Component };
+  });
+
+  assert.deepEqual(Array.from(plugin.inject), ['slots']);
+  assert.equal(typeof plugin.apply, 'function');
+
+  const token = { registered: true };
+  let injectedName = null;
+  let injectionResult = null;
+  let registered = null;
+  const ctx = {
+    slots: {
+      inject(name, factory) {
+        injectedName = name;
+        injectionResult = factory();
+      },
+      register(meta, component) {
+        registered = { meta, component };
+        return token;
+      },
+    },
+  };
+  assert.equal(plugin.apply(ctx), undefined);
+  assert.equal(injectedName, 'settings.section');
+  assert.equal(injectionResult, token);
+  assert.ok(registered);
+  assert.deepEqual(plain(registered.meta), {
+    name: 'settings.section',
+    id: 'auto-archive-cleaner',
+    order: 460,
+    label: '自动归档清理',
+  });
+  assert.equal(typeof registered.component, 'function');
+
+  // Wrapped only composes elements; our mock does not invoke the hooks inside SettingsView.
+  const tree = registered.component();
+  const SettingsView = tree.props.children.type;
+  assert.equal(SettingsView.name, 'SettingsView');
+  assert.equal(typeof SettingsView, 'function');
+
+  // The error boundary is class-based, renders a scoped class-only alert, and never requires DOM.
+  const Boundary = findNode(tree, (node) => typeof node.type === 'function' && node.type.name === 'SettingsBoundary').type;
+  assert.deepEqual(plain(Boundary.getDerivedStateFromError(new Error('boom'))), { error: 'boom' });
+  const boundary = new Boundary({ children: null });
+  boundary.state = { error: 'boom' };
+  const fallback = boundary.render();
+  assert.match(fallback.props.className, /aac-panel/);
+  assert.ok(findNode(fallback, (node) => node.type === 'style'), '错误兜底应自带作用域样式，不依赖已崩溃的子树');
+  const callout = findNode(fallback, (node) => node.props && node.props.role === 'alert');
+  assert.ok(callout, '错误边界应保留 role="alert"');
+  // 这里的节点是未渲染的 Callout 元素；直接调用纯展示组件取得它生成的 DOM 节点。
+  const alert = typeof callout.type === 'function' ? callout.type(callout.props) : callout;
+  assert.match(alert.props.className, /aac-callout--error/);
+  assert.equal(alert.props.style, undefined, '错误边界不应使用 React 内联配色');
+  assert.doesNotMatch(JSON.stringify(fallback), /#d9534f/i);
+});
+
+test('配置模型完整：所有 NUMBERS/SWITCHES 都有默认值、限额与分组，UI 不含丢失字段', () => {
+  const model = loadPure('form-model.js', [
+    'NUMBERS', 'NUM_DEFAULTS', 'SWITCHES', 'LIMITS', 'RULE_GROUPS',
+    'formFromConfig', 'validateForm', 'readPlanned', 'lineToArray',
+  ]);
+  const expectedNumbers = [
+    'intervalMinutes', 'startupDelaySeconds', 'graceHours', 'maxDeletesPerRun',
+    'autoArchiveDays', 'idleDays', 'keepRecent', 'trashDays',
+    'maxTotalMB', 'maxTotalGB', 'minFreeGB', 'runHoursStart', 'runHoursEnd',
+    'protectActiveMinutes', 'restoreProtectHours',
+  ];
+  const expectedSwitches = ['enabled', 'dryRun', 'idleIncludeActive', 'notifyWebhookIncludeIds'];
+  const expectedTextFields = ['protectIds', 'protectTitles', 'protectWorkspaces', 'notifyWebhook'];
+  assert.equal(model.NUMBERS.length, expectedNumbers.length);
+  assert.equal(model.SWITCHES.length, expectedSwitches.length);
+  assert.deepEqual(Array.from(model.NUMBERS, ([key]) => key), expectedNumbers);
+  assert.deepEqual(Array.from(model.SWITCHES, ([key]) => key), expectedSwitches);
+  for (const key of expectedNumbers) {
+    assert.ok(Object.prototype.hasOwnProperty.call(model.NUM_DEFAULTS, key), `NUM_DEFAULTS 缺少 ${key}`);
+    assert.ok(Object.prototype.hasOwnProperty.call(model.LIMITS, key), `LIMITS 缺少 ${key}`);
+    assert.ok(typeof model.NUM_DEFAULTS[key] === 'number' && Number.isFinite(model.NUM_DEFAULTS[key]), `${key} 默认值应为有限数字`);
+    assert.ok(client.includes(key), `client.js 缺少配置键 ${key}`);
+  }
+  assert.deepEqual(Object.keys(model.NUM_DEFAULTS).sort(), expectedNumbers.slice().sort());
+
+  const groupedNumbers = [];
+  const groupedSwitches = [];
+  for (const group of model.RULE_GROUPS) {
+    assert.ok(group.title && group.description, '分组必须有标题与说明');
+    for (const key of group.numbers) {
+      assert.ok(expectedNumbers.includes(key), `未知数字字段 ${key}`);
+      groupedNumbers.push(key);
+    }
+    for (const key of group.switches) {
+      assert.ok(expectedSwitches.includes(key), `未知开关字段 ${key}`);
+      groupedSwitches.push(key);
+    }
+    for (const text of [group.title, group.description, ...(group.note ? [group.note] : [])]) {
+      assert.ok(allSources.includes(text), `源码缺少分组文案：${text}`);
+      assert.ok(client.includes(text), `产物缺少分组文案：${text}`);
+    }
+  }
+  assert.deepEqual(groupedNumbers.slice().sort(), expectedNumbers.slice().sort());
+  // notifyWebhookIncludeIds 属于「保护名单与 Webhook」卡片，不在清理规则分组里，但仍在 SWITCHES 中。
+  assert.deepEqual(groupedSwitches.slice().sort(), ['dryRun', 'enabled', 'idleIncludeActive']);
+  assert.equal(new Set(groupedNumbers).size, expectedNumbers.length, '数字字段在分组中不应重复');
+  assert.equal(new Set(groupedSwitches).size, groupedSwitches.length, '开关字段在分组中不应重复');
+  assert.deepEqual(Array.from(model.RULE_GROUPS, (group) => group.title), ['运行节奏', '归档与闲置', '容量与隔离', '时间窗口']);
+
+  for (const [key, label, hint] of model.NUMBERS) {
+    assert.ok(allSources.includes(key) && client.includes(key), `缺少数字字段 ${key}`);
+    assert.ok(allSources.includes(label) && client.includes(label), `缺少数字字段标签 ${key}`);
+    if (hint) assert.ok(client.includes(hint), `缺少数字字段提示 ${key}`);
+  }
+  for (const [key, label] of model.SWITCHES) {
+    assert.ok(allSources.includes(key) && client.includes(key), `缺少开关字段 ${key}`);
+    assert.ok(allSources.includes(label) && client.includes(label), `缺少开关字段标签 ${key}`);
+  }
+  for (const key of expectedTextFields) {
+    assert.ok(allSources.includes(key) && client.includes(key), `缺少文本字段 ${key}`);
+  }
+  assert.match(allSources, /SWITCH_DEFS\.notifyWebhookIncludeIds/);
+  assert.match(allSources, /lineToArray\(form\.protectIds\)/);
+  assert.match(allSources, /lineToArray\(form\.protectTitles\)/);
+  assert.match(allSources, /lineToArray\(form\.protectWorkspaces\)/);
+});
+
+test('界面关键文案、分组与安全确认全部保留', () => {
+  const required = [
+    '自动归档清理', '已启用', '已暂停', 'dryRun', '恢复保护', '数据目录',
+    '清理规则', '运行节奏', '归档与闲置', '容量与隔离', '时间窗口',
+    '保护名单与 Webhook', '保存与执行', '上一轮结果', '当前概况', '最近清理',
+    '手动清理（最旧的在前）', '隔离区', '体检与修复',
+    '预览一次', '立即清理', '测试通知', '保存', '放弃修改', '只观察模式',
+    '确认清理', '确认删除所选', '确认清空隔离区', '确认永久删除',
+    '不可恢复，也无法从系统回收站找回', '宽限期', 'dryRun 开启', 'dryRun 关闭',
+    '白名单', 'Webhook', '正在读取配置…', '设置面板出错了：',
+  ];
+  for (const text of required) {
+    assert.ok(allSources.includes(text), `client-src 缺少必需文案：${text}`);
+    assert.ok(client.includes(text), `client.js 缺少必需文案：${text}`);
+  }
+  assert.match(client, /role:\s*'alert'/);
+  assert.match(client, /aria-live/);
+  assert.match(client, /'aria-label'/);
+  // 危险、警告与成功文案均来自控制器，且不可恢复确认需要二次点击。
+  assert.match(allSources, /confirmRun/);
+  assert.match(allSources, /confirmEmpty/);
+  assert.match(allSources, /confirmDelete/);
+  assert.match(allSources, /confirm && confirm\.kind === 'restore'/);
+  assert.match(allSources, /confirm && confirm\.kind === 'purge-one'/);
+});
+
+test('「雾青极光」仅通过作用域语义变量配色，含明暗 token、兜底与可达性规则', () => {
+  const theme = read(path.join(SRC_DIR, 'theme.js'));
+  const supportsAt = theme.indexOf('@supports (color: light-dark(');
+  assert.ok(supportsAt > 0, '应有 light-dark() 特性查询');
+  const fallback = theme.slice(0, supportsAt);
+  const adaptive = theme.slice(supportsAt);
+
+  // 当前暗色兜底必须完整，不支持的宿主仍使用可读的暗色。
+  for (const pair of [
+    ['--aac-text', '#e8f2f4'], ['--aac-muted', '#93aab5'], ['--aac-card', '#0f1822'],
+    ['--aac-elevated', '#142331'], ['--aac-border', '#25394a'], ['--aac-accent-a', '#5eead4'],
+    ['--aac-accent-b', '#7dd3fc'], ['--aac-button-ink', '#042f2e'], ['--aac-success', '#86efac'],
+    ['--aac-warning', '#fcd34d'], ['--aac-danger', '#fda4af'],
+  ]) {
+    assert.ok(fallback.includes(`${pair[0]}: ${pair[1]};`), `暗色回退缺少 ${pair[0]} ${pair[1]}`);
+  }
+  // light-dark(light, dark) 的明暗值必须与批准的调色板一致。
+  for (const pair of [
+    ['--aac-text', '#132a33', '#e8f2f4'], ['--aac-muted', '#56707b', '#93aab5'],
+    ['--aac-card', '#ffffff', '#0f1822'], ['--aac-elevated', '#f1f6f8', '#142331'],
+    ['--aac-border', '#d7e3e8', '#25394a'], ['--aac-accent-a', '#0f766e', '#5eead4'],
+    ['--aac-accent-b', '#0369a1', '#7dd3fc'], ['--aac-button-ink', '#ffffff', '#042f2e'],
+    ['--aac-success', '#15803d', '#86efac'], ['--aac-warning', '#b45309', '#fcd34d'],
+    ['--aac-danger', '#be123c', '#fda4af'],
+  ]) {
+    const line = `${pair[0]}: light-dark(${pair[1]}, ${pair[2]});`;
+    assert.ok(adaptive.includes(line), `明暗自适应缺少 ${line}`);
+  }
+  assert.match(theme, /\.aac-panel\s*\{/);
+  assert.match(theme, /max-width:\s*1120px/);
+  assert.match(theme, /border-radius:\s*16px/);
+    assert.match(theme, /border-radius:\s*12px/);
+    assert.match(theme, /@media \(prefers-reduced-motion: reduce\)/);
+    assert.match(theme, /outline:\s*3px solid var\(--aac-focus\)/);
+    // 设置面板在宿主弹窗中只有约 560px 宽，任何降级都必须按容器自身宽度触发，
+    // 不能用 viewport 的 @media（1256px 宽的窗口里根本不会命中）。
+    assert.match(theme, /container-type:\s*inline-size/);
+    assert.match(theme, /container-name:\s*aac/);
+    assert.match(theme, /@container aac \(max-width: 900px\)\s*\{\s*\.aac-panel \.aac-dashboard \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+    assert.match(theme, /@container aac \(max-width: 680px\) \{\s*\.aac-panel \.aac-rule-grid \{ grid-template-columns: minmax\(0, 1fr\); \}/);
+    assert.match(theme, /@container aac \(max-width: 480px\)/);
+    assert.doesNotMatch(theme, /@media \(max-width:/, '不得保留按 viewport 宽度的旧响应式规则，避免它们在窄容器里不生效');
+  assert.doesNotMatch(allSources, /--u-|--dsh-550c-/);
+  assert.doesNotMatch(client, /--u-|--dsh-550c-/);
+
+  // 旧硬编码蓝/绿/橙/红不应再出现在源或产物中（大小写不敏感）。
+  const forbidden = ['#4c8dff', '#2e9e5b', '#d89a2a', '#d9534f'];
+  for (const color of forbidden) {
+    assert.ok(!client.toLowerCase().includes(color), `client.js 仍含旧颜色 ${color}`);
+    assert.ok(!allSources.toLowerCase().includes(color), `client-src 仍含旧颜色 ${color}`);
+  }
+  // 颜色只能集中在 theme.js；展示组件和控制器不得写死颜色或内联 style 颜色。
+  for (const name of SOURCE_FILES) {
+    if (name === 'theme.js') continue;
+    const text = read(path.join(SRC_DIR, name));
+    assert.doesNotMatch(text, /#[0-9a-fA-F]{3,8}\b/, `${name} 不应含十六进制颜色`);
+    assert.doesNotMatch(text, /\b(?:rgba?|hsla?)\(/, `${name} 不应含写死的颜色函数`);
+  }
+});
+
+test('form-model 纯函数保持校验、转换与计划读取语义', () => {
+  const m = loadPure('form-model.js', ['NUM_DEFAULTS', 'formFromConfig', 'validateForm', 'readPlanned', 'lineToArray']);
+  const form = m.formFromConfig({ enabled: true, intervalMinutes: 15, protect: { ids: ['a', 7], titles: [], workspaces: ['x'] }, notifyWebhook: '  https://example.com/hook  ' });
+  assert.equal(form.enabled, true);
+  assert.equal(form.intervalMinutes, 15);
+  assert.equal(form.dryRun, false);
+  assert.equal(form.protectIds, 'a\n7');
+  assert.equal(form.protectWorkspaces, 'x');
+  assert.equal(form.notifyWebhook, '  https://example.com/hook  ');
+  for (const [key, value] of Object.entries(m.NUM_DEFAULTS)) {
+    if (key !== 'intervalMinutes') assert.equal(form[key], value, `${key} 应回退默认值`);
+  }
+
+  assert.deepEqual(Array.from(m.lineToArray(' a \n\n b \r\n c ')), ['a', 'b', 'c']);
+
+  const clean = m.validateForm(form);
+  assert.deepEqual(Array.from(clean.errors), []);
+  assert.equal(clean.patch.intervalMinutes, 15);
+  assert.equal(clean.patch.notifyWebhook, 'https://example.com/hook');
+  assert.deepEqual(plain(clean.patch.protect), { ids: ['a', '7'], titles: [], workspaces: ['x'] });
+  assert.equal(clean.form.notifyWebhook, 'https://example.com/hook');
+
+  const bad = m.validateForm(Object.assign({}, form, {
+    intervalMinutes: 0,
+    maxDeletesPerRun: 1.5,
+    runHoursStart: 3,
+    runHoursEnd: -1,
+    protectIds: '(',
+    notifyWebhook: 'ftp://example.com',
+  }));
+  assert.ok(bad.errors.some((text) => text.includes('检查间隔（分钟）') && text.includes('必须在')));
+  assert.ok(bad.errors.some((text) => text.includes('单轮最多删') && text.includes('必须是整数')));
+  assert.ok(bad.errors.some((text) => text.includes('执行窗口需要两端都为 -1')));
+  assert.ok(bad.errors.some((text) => text.includes('白名单 · 会话 ID 的正则不合法')));
+  assert.ok(bad.errors.some((text) => text.includes('Webhook 只支持 http:// 或 https://')));
+
+  const details = [
+    { action: 'delete', size: 100 },
+    { action: 'keep', size: 999 },
+    { action: 'delete', size: 200 },
+  ];
+  assert.deepEqual(plain(m.readPlanned({ planned: 3 }, details, 7)), { count: 3, bytes: 300, trashCount: 3 });
+  assert.deepEqual(plain(m.readPlanned({ planned: 3 }, details, 0)), { count: 3, bytes: 300, trashCount: 0 });
+  assert.deepEqual(plain(m.readPlanned({ planned: { count: 4, bytes: 400, toTrash: 2 } }, details, 0)), { count: 4, bytes: 400, trashCount: 2 });
+  assert.deepEqual(plain(m.readPlanned({ planned: { count: 4, bytes: 400 } }, details, 7)), { count: 4, bytes: 400, trashCount: 4 });
+  assert.deepEqual(plain(m.readPlanned({ planned: { count: 4, toTrash: false } }, details, 7)), { count: 4, bytes: 300, trashCount: 0 });
+  assert.deepEqual(plain(m.readPlanned({}, details, 7)), { count: 2, bytes: 300, trashCount: 2 });
+});
+
+test('format 纯函数保持单位、原因与失败列表文案', () => {
+  const f = loadPure('format.js', ['fmtSize', 'fmtWhen', 'REASON_LABELS', 'describeReasons', 'errText', 'formatFailureList']);
+  assert.equal(f.fmtSize(0), '0 B');
+  assert.equal(f.fmtSize(1024), '1.0 KB');
+  assert.equal(f.fmtSize(1536), '1.5 KB');
+  assert.equal(f.fmtSize(5 * 1024 * 1024), '5.0 MB');
+  assert.equal(f.fmtSize(3 * 1024 * 1024 * 1024), '3.0 GB');
+  const ts = 1700000000000;
+  assert.equal(f.fmtWhen(ts), new Date(ts).toLocaleString());
+  assert.equal(f.fmtWhen(0), '');
+  assert.equal(f.fmtWhen('bad'), '');
+  assert.equal(f.describeReasons({ whitelist: 2, active: 0, custom: 1 }), '白名单 2 个、custom 1 个');
+  assert.equal(f.describeReasons({ whitelist: 2, active: 1, restored: 3 }), '白名单 2 个、最近有写入 1 个、恢复保护期 3 个');
+  assert.equal(f.describeReasons({}), '');
+  assert.deepEqual(Array.from(Object.keys(f.REASON_LABELS)), ['whitelist', 'active', 'currentSession', 'backoff', 'orphan', 'failed', 'overLimit', 'restored']);
+  assert.equal(f.errText(new Error('boom')), 'boom');
+  assert.equal(f.errText(''), '未知错误');
+  assert.equal(f.formatFailureList([]), '');
+  assert.equal(f.formatFailureList(['a', { name: 'b', error: 'bad' }, { id: 'c', reason: 'why' }, { name: 'd' }, { error: 'e' }, { name: 'f', error: 'last' }]),
+    '（a；b：bad；c：why；d…）');
+});

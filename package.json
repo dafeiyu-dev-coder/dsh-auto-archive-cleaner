@@ -1,6 +1,6 @@
 {
   "name": "dsh-auto-archive-cleaner",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "description": "DSH 插件：定时检查已归档会话并在宽限期后彻底删除（会话目录 + 归档注册表 + 投影缓存），带 dryRun 与 24 小时后悔期。",
   "type": "module",
   "main": "index.js",
@@ -29,6 +29,8 @@
     "index.js",
     "lib",
     "client.js",
+    "client-src",
+    "scripts/build-client.cjs",
     "cordis.patch.yml",
     "README.md",
     "README.en.md",
@@ -46,7 +48,9 @@
     }
   },
   "scripts": {
-    "test": "node --test test/cleaner.test.cjs",
+    "build:client": "node scripts/build-client.cjs",
+    "check:client": "node scripts/build-client.cjs --check",
+    "test": "node --test test/cleaner.test.cjs test/client.test.cjs",
     "test:e2e": "node test/e2e-checklist.cjs"
   },
   "exports": {

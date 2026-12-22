@@ -32,6 +32,12 @@ DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日�
 - 清单损坏或目录名无法识别的条目会在列表里标为不可恢复（`valid: false` 和 `reason`），只能永久删除，不会让列表或整轮清理崩溃。
 - 过期清理按条目时间（缺失时按目录 mtime）与 `trashDays` 处理。手动清空隔离区会删除隔离区目录下的全部直属内容，包括旧格式、损坏残留、孤儿清单和临时文件，不受 `trashDays` 限制；不跟随符号链接，也不碰 `sessions/`、`workspace.json`、投影缓存或 `state.json`。永久删除不进系统回收站，不可恢复。
 
+### 代码结构（1.13.0 起）
+
+- 后端入口是 `index.js` → `lib/plugin.js`（组合根：归一化配置、装配模块、注册设置 API 与定时器）。具体实现拆在 `lib/` 下：`paths.js` 数据目录探测、`store.js` 注册表与状态文件读写、`sessions.js` 会话扫描/目录大小/投影缓存、`protection.js` 白名单编译与过滤、`lock.js` 运行锁、`cleanup.js` 自动清理、`manual.js` 手动删除、`doctor.js` 体检修复、`trash.js` 隔离区、`http.js` 设置面板 API、`config.js` 保存配置校验、`util.js` 通用小工具。
+- 前端源码在 `client-src/`（主题 `theme.js`、基础组件 `ui-kit.js`、表单模型 `form-model.js`、API `api.js`、控制器 `controller.js`、视图 `views.js`、格式化 `format.js`、入口 `entry.js`），由零依赖脚本 `scripts/build-client.cjs` 拼装为单一 `client.js`，加载方式与宿主注册协议不变。改完前端源码运行 `npm run build:client`，用 `npm run check:client` 检查产物是否同步。
+- 测试：`npm test` 运行后端单测与前端行为测试，`npm run test:e2e` 在临时数据目录中跑端到端 API 检查。
+
 ## 配置项
 
 | 键 | 默认 | 说明 |
@@ -133,6 +139,12 @@ dsh plugin --profile <profile> add dsh-auto-archive-cleaner
 - 面板读不到配置：确认插件版本 ≥ 1.10.5（总开关关闭时接口仍在线）；读取失败时面板会显示错误与重试，不会显示成空隔离区
 
 ## 更新记录
+
+### 1.13.0
+
+- **后端结构重构**：原本 1944 行的 `lib/plugin.js` 拆成薄组合根和 12 个职责模块（路径、存储、扫描、保护、锁、自动清理、手动删除、体检、隔离区、HTTP、配置、工具）；快照缓存由 `sessions.js` 私有管理，跨模块通过 `invalidateSnapshot()` 失效。公开导出、配置字段、状态文件/隔离区数据格式、HTTP 路径与响应、定时器行为保持 1.12.0 不变。
+- **设置面板重构与换肤**：前端从单文件拆成 `client-src/` 源码并使用零依赖构建脚本生成 `client.js`；完整保留原有全部操作、二次确认、可访问性与错误处理。界面改用新的「雾青极光」配色（深色/浅色自适应，不依赖宿主内部颜色变量），重做页头、指标条、分组卡片、按钮层级和窄屏布局，移除旧的内联样式与硬编码配色。响应式布局按面板自身容器宽度（CSS container query）降级而不是按窗口宽度——设置面板嵌在宿主约 560px 宽的弹窗里，按 viewport 判断会一直卡在宽屏多列布局导致输入控件和文字被裁切。
+- **兼容与测试**：仍要求 DSH `^0.3.0-rc.4` / Node ≥20；新增前端构建同步检查与行为测试，原有后端单测和 23 项端到端检查继续全部通过。
 
 ### 1.12.0
 
