@@ -375,6 +375,8 @@ function HistoryCard({ ctrl }) {
 
 function ManualCleanupCard({ ctrl }) {
   const candsData = ctrl.cands.data
+  const visibleIds = new Set((Array.isArray(candsData) ? candsData : []).map((c) => c && c.id))
+  const hiddenSelectedCount = ctrl.selectedIds.filter((id) => !visibleIds.has(id)).length
   return h(Card, { className: 'aac-manual' },
     h(SectionHeader, {
       eyebrow: 'MANUAL',
@@ -424,6 +426,8 @@ function ManualCleanupCard({ ctrl }) {
       h(Button, {
         tone: 'ghost', disabled: ctrl.anyBusy, onClick: ctrl.toggleShowAllCands,
       }, ctrl.showAllCands ? '收起（仅显示前 20 条）' : `共 ${candsData.length} 条，显示全部`)) : null,
+    hiddenSelectedCount > 0 ? h(Callout, { tone: 'info' },
+      `已选 ${ctrl.selectedIds.length} 个，其中 ${hiddenSelectedCount} 个不在当前排序的前 100 条内；这些勾选仍保留，点「删除所选」会一起处理。`) : null,
     h('div', { className: 'aac-actions' },
       h(Button, {
         tone: ctrl.confirmDelete ? 'danger-strong' : 'danger',

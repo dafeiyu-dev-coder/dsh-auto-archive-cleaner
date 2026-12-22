@@ -10,6 +10,7 @@ DSH's "archive" only moves a session into the archived set; the session data sta
 > 1.12.0 adds full trash management (restore, permanent delete per entry, empty trash) and a restore protection period (`restoreProtectHours`, default 24 hours); saves validate fields, types, ranges and regexes. It fixes whitelist regex/path-literal semantics, fail-closed invalid protection config, quota backfilling after protected candidates, preview/execution planning consistency, atomic registry reattachment with rollback on restore, partial manual deletion (`partial`), live-process locks being preempted by age, and request-body error codes. New trash entries use short directory names with sidecar manifests while remaining compatible with legacy entries.
 > 1.13.0 is a full code-structure refactor plus a new “Mist Teal Aurora” settings-panel palette (dark/light theme and narrow layouts supported). The backend is split into focused modules and the frontend is split into sources built by a zero-dependency script; configuration keys, on-disk data formats, HTTP API and cleanup behavior are unchanged.
 > 1.14.0 adds size-based sorting to manual cleanup: “Oldest first” (default), “Largest first” and “Smallest first”. Sorting runs on the full candidate set before the top 100 are returned.
+> 1.14.1 fixes checked sessions being dropped when the sort changes: selections now survive re-sorting even when they fall outside the new top 100, with a visible note, and “Delete selected” still includes them.
 
 ### Restore protection and trash management
 

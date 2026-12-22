@@ -116,7 +116,7 @@ function useCleanerController() {
     }
   }
 
-  const loadCands = async (sort) => {
+  const loadCands = async (sort, keepPicked = false) => {
     const wanted = CAND_SORT_OPTIONS.some(([value]) => value === sort) ? sort : candSort
     const mine = ++seq.current.cands
     setCands((prev) => ({ ...prev, loading: true, error: '' }))
@@ -128,7 +128,9 @@ function useCleanerController() {
       // 只有服务端确认了这次请求，才切换高亮：失败时旧列表仍对应旧的排序方式。
       setCandSort(wanted)
       // 只保留仍然存在的 id；读取失败时不动已有勾选。
-      setPicked((prev) => {
+      // 切换排序只在服务端确认后保留全部勾选（选中的会话可能不在新排序的前 100 条里）；
+      // 普通刷新仍只保留当前候选列表中仍然存在的 id。
+      if (!keepPicked) setPicked((prev) => {
         const alive = new Set(items.map((item) => item && item.id))
         const next = {}
         for (const [id, on] of Object.entries(prev)) {
@@ -611,7 +613,7 @@ function useCleanerController() {
   const changeCandSort = (sort) => {
     if (anyBusy || sort === candSort || !CAND_SORT_OPTIONS.some(([value]) => value === sort)) return
     dismissConfirm()
-    loadCands(sort)
+    loadCands(sort, true)
   }
 
   const toggleShowAllTrash = () => {
