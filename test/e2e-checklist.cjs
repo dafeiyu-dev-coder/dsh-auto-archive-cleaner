@@ -52,20 +52,19 @@ function readStateFile(home) {
 
 async function startHost(home, config, opts = {}) {
   let handler = null
+  let route = null
   const logs = []
   const saved = []
-  const connection = opts.connection === undefined ? { requestRejection: () => undefined } : opts.connection
   const ctx = {
     logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
     effect: (fn) => { fn(); return () => {} },
-    webServer: { register: ({ handler: h }) => { handler = h; return () => {} } },
+    // DSH 0.3 契约：register 收完整路由（含 auth），认证由 WebServer 在进入 handler 前完成。
+    webServer: { register: (registered) => { route = registered; handler = registered.handler; return () => {} } },
     get: (name) => {
-      if (name === 'connection') return connection ?? undefined
       if (name === 'configEditor') return { edit: async (_e, fn) => { saved.push(fn({})) } }
       return undefined
     },
     fiber: { entry: {} },
-    ...(connection ? { connection } : {}),
   }
   const mod = await loadPlugin()
   mod.apply(ctx, { home, startupDelaySeconds: 7200, intervalMinutes: 7200, ...config })
@@ -89,7 +88,7 @@ async function startHost(home, config, opts = {}) {
     await handler(req, res)
     return { status, payload, logs }
   }
-  return { call, logs, saved }
+  return { call, logs, saved, route }
 }
 
 async function check(name, fn) {
@@ -319,15 +318,20 @@ async function main() {
   })
 
   // ---------- 13. 准入校验 ----------
-  await check('connection 拒绝时接口返回 403 且不执行', async () => {
+  await check('路由向宿主声明 auth: required，插件不自带鉴权旁路', async () => {
     const home7 = makeHome()
-    addSession(home7, '--w--', 'x')
+    const dir = addSession(home7, '--w--', 'x')
     writeRegistry(home7, [])
-    const host10 = await startHost(home7, {}, { connection: { requestRejection: () => 403 } })
+    const host10 = await startHost(home7, {})
+    assert(host10.route.kind === 'prefix', '应为 prefix 路由')
+    assert(host10.route.path === '/auto-archive-cleaner', '路径应不变')
+    assert(host10.route.auth === 'required', `auth 应为 required，实际 ${host10.route.auth}`)
+    const st = await host10.call('GET', 'state')
+    assert(st.status === 200 && st.payload.ok === true, '宿主放行后接口应正常')
     const r = await host10.call('POST', 'run', {})
-    assert(r.status === 403 && r.payload === null, '应 403 且无 JSON')
+    assert(r.status === 200 && r.payload.ok === true, `宿主放行后应能执行，实际 ${r.status}`)
     fs.rmSync(home7, { recursive: true, force: true })
-    return '403 透传'
+    return 'auth=required，无 connection / 回环兜底'
   })
 
   await check('content-type 不是 JSON 时 POST 返回 415', async () => {

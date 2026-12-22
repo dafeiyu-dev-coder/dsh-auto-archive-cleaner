@@ -4,6 +4,8 @@
 
 DSH's "archive" only moves a session into the archived set; the session data stays on disk and keeps growing. This plugin checks on a timer, deletes what has been archived long enough, and can also clean idle sessions and enforce disk limits, with a whitelist, trash and a settings panel.
 
+> Compatibility: 1.11.4 targets DSH 0.3 (`engines.dsh: ^0.3.0-rc.4`, verified on 0.3.0-rc.4). Hosts still on 0.2.x should keep using 1.11.3.
+
 Unlike plugins that only add manual delete buttons, cleanup here runs **on a schedule**: every run is logged, the panel lets you **preview** candidates, inspect **history** and **stats**, **restore** from the trash with one click, and **configure** every rule.
 
 ## Settings panel

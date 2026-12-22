@@ -58,8 +58,8 @@ DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日�
 - 手动「立即清理」和「删除所选」需要点两次确认
 - 写注册表前做 mtime 守卫；跨进程有 `run.lock`，避免两个实例互抢
 - 删除前双保险：会话目录 `protectActiveMinutes` 分钟内有写入、或宿主给出的当前会话 id 命中，本轮一律跳过
-- 面板接口先过宿主 `connection.requestRejection(req)` 准入校验（浏览器会话 / trusted authority），
-  没被放行直接按原状态码拒绝；宿主没有该服务时只放行回环地址（127.0.0.1 / ::1）
+- 面板接口以 `auth: 'required'` 注册到 DSH 0.3 的 WebServer，由宿主在进入 handler 之前做准入
+  （要求已登录的浏览器会话 / 存活 Peer）；插件不再读 `connection.requestRejection`，也不自行按回环地址放行
 - 任何异常只记日志，不影响 DSH 主体
 
 ## 适用场景

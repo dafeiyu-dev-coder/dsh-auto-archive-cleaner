@@ -480,15 +480,15 @@ test('自动归档不碰白名单里的会话', async () => {
 // ---------- HTTP 接口集成测试 ----------
 function startHost(home, config, opts = {}) {
   let handler = null
+  let route = null
   const logs = []
-  // opts.connection === null 表示宿主没有 connection 服务；缺省给一个放行的桩。
-  const connection = opts.connection === undefined ? { requestRejection: () => undefined } : opts.connection
   const ctx = {
     logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
     effect: (fn) => { fn(); return () => {} },
-    webServer: { register: ({ handler: h }) => { handler = h; return () => {} } },
-    get: (name) => (name === 'connection' ? connection ?? undefined : undefined),
-    ...(connection ? { connection } : {}),
+    // 与 DSH 0.3 的 WebServer 对齐：register 收完整路由对象（含 auth），准入由宿主完成，
+    // 宿主放行后才会调用 handler。这里不提供 connection 服务。
+    webServer: { register: (registered) => { route = registered; handler = registered.handler; return () => {} } },
+    get: () => undefined,
   }
   return loadPlugin().then((mod) => {
     mod.apply(ctx, { home, startupDelaySeconds: 600, intervalMinutes: 600, ...config })
@@ -508,7 +508,6 @@ function startHost(home, config, opts = {}) {
         statusCode: 0,
         writeHead: (s) => { status = s },
         end: (b) => {
-          // 真实 res 允许直接写 statusCode（准入拒绝就是这么做的），这里同样认
           if (!status) status = res.statusCode
           payload = b ? JSON.parse(b) : null
         },
@@ -516,7 +515,7 @@ function startHost(home, config, opts = {}) {
       await handler(req, res)
       return { status, payload, logs }
     }
-    return { call, logs }
+    return { call, logs, route }
   })
 }
 
@@ -546,58 +545,32 @@ test('接口：POST 不带 JSON content-type 会被拒绝', async () => {
   }
 })
 
-test('接口：connection 拒绝时透传状态码且不执行任何动作', async () => {
+test('接口：路由向宿主声明 auth: required，注册不依赖 connection 服务', async () => {
   const home = makeHome()
   try {
     writeRegistry(home, [])
-    let calls = 0
-    const host = await startHost(home, {}, {
-      connection: { requestRejection: () => { calls += 1; return 403 } },
-    })
-    const r = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['nope'] })
-    assert.equal(r.status, 403)
-    assert.equal(r.payload, null, '被拒时不该写回 JSON')
-    assert.equal(calls, 1)
-  } finally {
-    cleanup(home)
-  }
-})
-
-test('接口：connection 的 401 原样透传', async () => {
-  const home = makeHome()
-  try {
-    writeRegistry(home, [])
-    const host = await startHost(home, {}, { connection: { requestRejection: () => 401 } })
+    const host = await startHost(home, {})
+    assert.equal(host.route.kind, 'prefix')
+    assert.equal(host.route.path, '/auto-archive-cleaner')
+    assert.equal(host.route.auth, 'required', '必须让宿主在进入 handler 前强制认证')
+    assert.equal(typeof host.route.handler, 'function')
     const r = await host.call('GET', '/auto-archive-cleaner/api/state')
-    assert.equal(r.status, 401)
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.ok, true)
   } finally {
     cleanup(home)
   }
 })
 
-test('接口：connection 抛错时按 403 处理（失败即拒绝）', async () => {
+test('接口：不再自带回环兜底（请求来源由宿主鉴权决定，handler 不按 remoteAddress 拒绝）', async () => {
   const home = makeHome()
   try {
     writeRegistry(home, [])
-    const host = await startHost(home, {}, {
-      connection: { requestRejection: () => { throw new Error('boom') } },
-    })
-    const r = await host.call('GET', '/auto-archive-cleaner/api/state')
-    assert.equal(r.status, 403)
-  } finally {
-    cleanup(home)
-  }
-})
-
-test('接口：没有 connection 服务时只放行回环地址', async () => {
-  const home = makeHome()
-  try {
-    writeRegistry(home, [])
-    const host = await startHost(home, {}, { connection: null })
-    const loop = await host.call('GET', '/auto-archive-cleaner/api/state')
-    assert.equal(loop.status, 200, '回环应放行')
-    const lan = await host.call('GET', '/auto-archive-cleaner/api/state', undefined, undefined, '192.168.1.9')
-    assert.equal(lan.status, 403, '非回环应拒绝')
+    const host = await startHost(home, {})
+    // DSH 0.3 的准入是「已登录 Peer」而不是「回环地址」；handler 被调用即代表宿主已放行。
+    // 这里验证插件没有残留的 remoteAddress 判断，避免以后又被恢复成伪鉴权旁路。
+    const r = await host.call('GET', '/auto-archive-cleaner/api/state', undefined, undefined, '192.168.1.9')
+    assert.equal(r.status, 200)
   } finally {
     cleanup(home)
   }
