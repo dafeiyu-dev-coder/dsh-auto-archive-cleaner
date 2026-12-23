@@ -1,6 +1,8 @@
 # dsh-auto-archive-cleaner bundle patch
 #
-# 一行 host 插件：定时检查工作区注册表里的「已归档会话」集合，
+# 一行 host 插件：读取已保存的 workspace.json 快照检查「已归档会话」集合；
+# 所有注册表变更都经宿主 workspaceRegistry 服务提交，不直接写 workspace.json，
+# 也没有服务失败后的直写回退。
 # 过了宽限期就删会话目录、清归档注册表、清投影缓存、收走空分组。
 #
 # 默认值按发布版的安全口径给：宽限 24 小时、每 10 分钟检查一次、
@@ -13,22 +15,27 @@
         intervalMinutes: 10
         startupDelaySeconds: 30
         graceHours: 24
-        autoArchiveDays: 0     # >0 时把这么多天没动的会话先移进归档列表（不删）
+        restoreProtectHours: 24 # 恢复后保护小时数（0=关闭）
+        autoArchiveDays: 0     # >0 时把这么多天没动的会话先移进归档列表（不删）；只能填整数
         idleDays: 0
         idleIncludeActive: false
         keepRecent: 0
-        trashDays: 0           # >0 时先移进隔离区，保留这么多天再真删
+        trashDays: 0           # >0 时先移进隔离区，保留这么多天再真删；只能填整数
         maxTotalMB: 0          # 会话总量超过这个 MB 就按最旧优先清（0=关闭）
         maxTotalGB: 0          # 同上，用 GB 表示（优先于 maxTotalMB）
         minFreeGB: 0           # 磁盘剩余低于这个 GB 就按最旧优先清（0=关闭）
-        # runHoursStart: 2     # 只在 2 点到 6 点之间跑（-1 或不填=全天）
-        # runHoursEnd: 6
-        # 白名单：字符串按正则匹配（大小写不敏感），命中永不删除
+        # runHoursStart: 2     # 执行窗口两端都填 0..23 的整数，或都留空（全天）
+        # runHoursEnd: 6       # 只填一端不是全天：保存接口会拒绝，手写配置会失败关闭并禁止定时清理
+        # 白名单：ids/titles 按正则匹配（大小写不敏感），workspaces 按工作区路径字面量匹配
         # protect:
         #   ids: ['^session-important']
-        #   workspaces: ['工作笔记']
+        #   titles: ['^重要项目']              # 可选；只读标题保护
+        #   workspaces: ['D:\work\notes(2026)'] # 路径字面量，不按正则解释
+        # notifyWebhook: ''    # 每轮有删除时 POST 摘要的 http(s) 地址
+        # notifyWebhookIncludeIds: false # true 时 Webhook 摘要附带被删会话 id
         maxDeletesPerRun: 50
         dryRun: false
+        protectActiveMinutes: 5 # 最近写入保护分钟数（0=关闭）；只能填整数
         # 多台机器：DSH 数据目录不同时用这两个键覆盖（缺省自动探测 DSH_HOME / DSH_PROFILE_DIR / ~/.dsh）
         # home: D:/somewhere/.dsh
         # sessionsRoot: D:/somewhere/.dsh/sessions

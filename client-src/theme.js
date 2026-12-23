@@ -56,7 +56,7 @@ const STYLE = `
           --aac-accent: light-dark(#0f766e, #7dd3fc);
           --aac-button-ink: light-dark(#ffffff, #042f2e);
           --aac-success: light-dark(#15803d, #86efac);
-          --aac-warning: light-dark(#b45309, #fcd34d);
+          --aac-warning: light-dark(#92400e, #fcd34d);
           --aac-danger: light-dark(#be123c, #fda4af);
           --aac-warning-ink: light-dark(#ffffff, #3b2500);
           --aac-danger-ink: light-dark(#ffffff, #3d0b16);
@@ -389,7 +389,7 @@ const STYLE = `
       }
       .aac-panel input.aac-input::placeholder, .aac-panel textarea.aac-textarea::placeholder {
         color: var(--aac-muted);
-        opacity: 0.72;
+        opacity: 1;
       }
       .aac-panel input.aac-input.aac-number__input {
         flex: 1 1 0;
@@ -729,6 +729,8 @@ const STYLE = `
       }
       .aac-panel .aac-callout--danger { border-width: 2px; font-weight: 650; }
       .aac-panel .aac-callout--danger .aac-callout__body { color: var(--aac-danger); }
+      .aac-panel .aac-status-region { display: grid; min-width: 0; }
+      .aac-panel .aac-status-region:empty { display: none; }
       .aac-panel .aac-status { animation: aac-fade 0.24s ease both; }
       .aac-panel .aac-text-danger { color: var(--aac-danger); font-size: 12px; line-height: 1.6; font-weight: 600; }
       .aac-panel .aac-text-warning { color: var(--aac-warning); font-size: 12px; line-height: 1.6; }

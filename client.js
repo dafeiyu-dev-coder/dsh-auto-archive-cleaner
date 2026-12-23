@@ -124,15 +124,15 @@ const LIMITS = {
   graceHours: [0, 87600],
   maxDeletesPerRun: [0, 100000, true],
   idleDays: [0, 3650],
-  autoArchiveDays: [0, 3650],
+  autoArchiveDays: [0, 3650, true],
   keepRecent: [0, 1000, true],
-  trashDays: [0, 3650],
+  trashDays: [0, 3650, true],
   maxTotalMB: [0, 1048576],
   maxTotalGB: [0, 1024],
   minFreeGB: [0, 1024],
   runHoursStart: [-1, 23, true],
   runHoursEnd: [-1, 23, true],
-  protectActiveMinutes: [0, 1440],
+  protectActiveMinutes: [0, 1440, true],
   restoreProtectHours: [0, 87600],
 }
 
@@ -141,16 +141,16 @@ const NUMBERS = [
   ['startupDelaySeconds', '启动后延迟（秒）', ''],
   ['graceHours', '归档宽限期（小时）', '归档后至少等待这么久才允许被清理；立即清理也不会绕过宽限期。'],
   ['maxDeletesPerRun', '单轮最多删（0=只看不删）', ''],
-  ['autoArchiveDays', '自动归档：多少天没动（0=关闭）', ''],
+  ['autoArchiveDays', '自动归档：多少天没动（只能填整数，0=关闭）', '只能填整数；服务端按整天生效，不支持小数。'],
   ['idleDays', '闲置天数（0=关闭，需先开上面的开关）', ''],
   ['keepRecent', '保留最近 N 个会话（0=关闭）', '不被闲置、容量、自动归档规则选中的最近 N 个会话（0=关闭）。'],
-  ['trashDays', '隔离区保留天数（0=直接永久删除）', '大于 0：清理的会话先移入隔离区，保留 N 天后永久删除；0=不隔离，手动删除会直接永久删除。手动清空隔离区不受此天数限制。'],
+  ['trashDays', '隔离区保留天数（只能填整数，0=直接永久删除）', '只能填整数。大于 0：清理的会话先移入隔离区，保留 N 天后永久删除；0=不隔离，手动删除会直接永久删除。手动清空隔离区不受此天数限制。'],
   ['maxTotalMB', '会话总量上限（MB，0=关闭）', ''],
   ['maxTotalGB', '会话总量上限（GB，0=关闭，优先于 MB）', ''],
   ['minFreeGB', '磁盘剩余下限（GB，0=关闭）', ''],
   ['runHoursStart', '执行窗口开始小时（-1=全天，需和结束小时成对）', '两端都为 -1 表示全天；或两端都填 0～23 的整点。开始等于结束也表示全天；只填一端会保存失败。'],
   ['runHoursEnd', '执行窗口结束小时（-1=全天，需和开始小时成对）', '两端都为 -1 表示全天；或两端都填 0～23 的整点。开始等于结束也表示全天；只填一端会保存失败。'],
-  ['protectActiveMinutes', '删除前保护：最近 N 分钟有写入就跳过（0=关闭）', ''],
+  ['protectActiveMinutes', '删除前保护：最近 N 分钟有写入就跳过（只能填整数，0=关闭）', '只能填整数；不支持小数分钟，0 表示关闭该保护。'],
   ['restoreProtectHours', '恢复保护期（小时，0=关闭）', '恢复后的会话在 N 小时内不参与自动/闲置/容量清理（0=关闭；手动删除仍可用）。'],
 ]
 
@@ -423,7 +423,7 @@ const STYLE = `
           --aac-accent: light-dark(#0f766e, #7dd3fc);
           --aac-button-ink: light-dark(#ffffff, #042f2e);
           --aac-success: light-dark(#15803d, #86efac);
-          --aac-warning: light-dark(#b45309, #fcd34d);
+          --aac-warning: light-dark(#92400e, #fcd34d);
           --aac-danger: light-dark(#be123c, #fda4af);
           --aac-warning-ink: light-dark(#ffffff, #3b2500);
           --aac-danger-ink: light-dark(#ffffff, #3d0b16);
@@ -756,7 +756,7 @@ const STYLE = `
       }
       .aac-panel input.aac-input::placeholder, .aac-panel textarea.aac-textarea::placeholder {
         color: var(--aac-muted);
-        opacity: 0.72;
+        opacity: 1;
       }
       .aac-panel input.aac-input.aac-number__input {
         flex: 1 1 0;
@@ -1096,6 +1096,8 @@ const STYLE = `
       }
       .aac-panel .aac-callout--danger { border-width: 2px; font-weight: 650; }
       .aac-panel .aac-callout--danger .aac-callout__body { color: var(--aac-danger); }
+      .aac-panel .aac-status-region { display: grid; min-width: 0; }
+      .aac-panel .aac-status-region:empty { display: none; }
       .aac-panel .aac-status { animation: aac-fade 0.24s ease both; }
       .aac-panel .aac-text-danger { color: var(--aac-danger); font-size: 12px; line-height: 1.6; font-weight: 600; }
       .aac-panel .aac-text-warning { color: var(--aac-warning); font-size: 12px; line-height: 1.6; }
@@ -1421,7 +1423,7 @@ function useCleanerController() {
   const [trash, setTrash] = React.useState({ loading: true, error: '', data: null })
   const [stats, setStats] = React.useState({ loading: true, error: '', data: null })
   const [history, setHistory] = React.useState({ loading: true, error: '', data: null })
-  const [cands, setCands] = React.useState({ loading: true, error: '', data: null })
+  const [cands, setCands] = React.useState({ loading: true, error: '', data: null, total: null })
 
   const formRef = React.useRef(null)
   const savedFormRef = React.useRef(null)
@@ -1522,7 +1524,10 @@ function useCleanerController() {
       const j = await getJson('/candidates?sort=' + encodeURIComponent(wanted))
       if (mine !== seq.current.cands) return
       const items = Array.isArray(j.items) ? j.items : []
-      setCands({ loading: false, error: '', data: items })
+      // 新后端会返回截断前的总候选数 total；旧后端没有该字段时退回已返回条数，不能把它当总数展示。
+      const totalRaw = Number(j.total)
+      const total = j.total != null && Number.isFinite(totalRaw) && totalRaw >= items.length ? Math.floor(totalRaw) : items.length
+      setCands({ loading: false, error: '', data: items, total })
       // 只有服务端确认了这次请求，才切换高亮：失败时旧列表仍对应旧的排序方式。
       setCandSort(wanted)
       // 读取失败时不动已有勾选。只有调用方显式传 keepPicked=false 时才按返回列表裁剪勾选；
@@ -1614,19 +1619,27 @@ function useCleanerController() {
         setStatus({ tone: 'error', text: `保存失败：${errors[0]}` })
         return
       }
-      // 后端已接受：先把提交的规范化值作为新基线，并立即让 state.config 反映已保存配置。
+      // 新后端会回传已接受并归一化后的 patch（saved）。优先采用它：本地 config、保存基线与
+      // 后续危险操作提示都以服务端确认值为准，避免把前端提交值当成已生效配置。
+      // 旧后端没有 saved 时退回使用刚提交并校验过的 checked.patch。
+      const savedPatch = j.saved && typeof j.saved === 'object' && !Array.isArray(j.saved) ? j.saved : null
+      const acceptedPatch = savedPatch || checked.patch
+      const baseConfig = state.config && typeof state.config === 'object' ? state.config : {}
+      const nextConfig = { ...baseConfig, ...acceptedPatch }
+      const nextForm = formFromConfig(nextConfig)
+      // 后端已接受：先把确认值作为新基线，并立即让 state.config 反映已保存配置。
       // 这样即使随后 /state 热重载轮询失败，隔离区天数等提示文案也与实际保存值一致；
       // /state 轮询只用于确认服务端归一化配置并刷新 lastSummary。
-      putSavedForm(checked.form)
-      putForm(checked.form)
+      putSavedForm(nextForm)
+      putForm(nextForm)
       setFormEpoch((n) => n + 1)
       setFieldErrors([])
       setState((prev) => ({
         ...prev,
-        config: { ...(prev.config && typeof prev.config === 'object' ? prev.config : {}), ...checked.patch },
+        config: { ...(prev.config && typeof prev.config === 'object' ? prev.config : {}), ...acceptedPatch },
         error: '',
       }))
-      const expected = JSON.stringify(checked.form)
+      const expected = JSON.stringify(nextForm)
       let applied = false
       // 保存会触发热重载；/state 可能短暂仍返回旧配置或暂时不可用，因此做几次有上限的短轮询。
       for (let attempt = 0; attempt < 6 && !applied; attempt += 1) {
@@ -1644,8 +1657,16 @@ function useCleanerController() {
           // 配置可能刚保存、插件正在重载：后面继续短轮询，最后有明确提示。
         }
       }
-      if (applied) setStatus({ tone: 'ok', text: '已保存，插件会重新加载生效。' })
-      else setStatus({ tone: 'warn', text: '配置已保存，但暂时没有读到刷新后的服务端配置；当前显示刚保存的值，稍后可重试读取。' })
+      if (applied || savedPatch) {
+        // 服务端已回传确认值（saved）时，即使 /state 尚未读到一致配置也不算未生效：
+        // 本地已采用确认值，等热重载完成后刷新概况即可。
+        setStatus({
+          tone: 'ok',
+          text: applied ? '已保存，插件会重新加载生效。' : '已保存，插件会重新加载生效；服务端确认值已采用，稍后可刷新查看。',
+        })
+      } else {
+        setStatus({ tone: 'warn', text: '配置已保存，但暂时没有读到刷新后的服务端配置；当前显示刚保存的值，稍后可重试读取。' })
+      }
     } catch (error) {
       setStatus({ tone: 'error', text: `保存失败：${errText(error)}` })
     } finally {
@@ -2354,12 +2375,16 @@ function OperationsCard({ ctrl }) {
       title: '保存与执行',
       description: '预览、清理和测试通知使用已保存配置；保存后会短暂轮询直到读到服务端已生效的配置。',
     }),
-    status ? h(Callout, {
+    // 常驻的 status live region：节点始终挂载，只更新文本，保证读屏器能播报后续状态变化。
+    h('div', {
+      className: 'aac-status-region',
+      role: 'status',
+      'aria-live': 'polite',
+      'aria-atomic': 'true',
+    }, status ? h(Callout, {
       tone: status.tone || 'info',
-      role: status.tone === 'error' ? 'alert' : 'status',
-      live: status.tone === 'error' ? 'assertive' : 'polite',
       className: 'aac-status',
-    }, status.text) : null,
+    }, status.text) : null),
     ctrl.fieldErrors.length > 0 ? h(Callout, { tone: 'error', role: 'alert' },
       h('div', { className: 'aac-callout__title' }, '请修正以下字段错误后再保存：'),
       ...ctrl.fieldErrors.map((err, index) => h('div', { key: index }, '• ' + err))) : null,
@@ -2478,12 +2503,21 @@ function ManualCleanupCard({ ctrl }) {
   const candsData = ctrl.cands.data
   const visibleIds = new Set((Array.isArray(candsData) ? candsData : []).map((c) => c && c.id))
   const hiddenSelectedCount = ctrl.selectedIds.filter((id) => !visibleIds.has(id)).length
+  // 服务端按排序只返回前 100 条时，列表长度不等于候选总数；优先使用服务端给出的 total。
+  const candsTotal = candsData
+    ? (typeof ctrl.cands.total === 'number' && Number.isFinite(ctrl.cands.total) && ctrl.cands.total >= candsData.length
+      ? ctrl.cands.total
+      : candsData.length)
+    : 0
+  const candsCountText = candsData
+    ? (candsTotal > candsData.length ? `前 ${candsData.length} 条 / 共 ${candsTotal} 个候选` : `共 ${candsTotal} 个候选`)
+    : ''
   return h(Card, { className: 'aac-manual' },
     h(SectionHeader, {
       eyebrow: 'MANUAL',
       title: '手动清理',
       actions: candsData ? h('span', { className: 'aac-hint' },
-        `共 ${candsData.length} 个候选${candsData.length > 20 ? (ctrl.showAllCands ? '；已展开全部' : '；默认显示前 20 条') : ''}`) : null,
+        `${candsCountText}${candsData.length > 20 ? (ctrl.showAllCands ? '；已展开全部已获取条目' : '；默认显示前 20 条') : ''}`) : null,
     }),
     h('p', { className: 'aac-hint' }, '勾选后点「删除所选」：按已保存配置执行，绕过白名单 / keepRecent / 单轮上限 / 执行窗口，但仍保护当前会话和最近写入的会话，并遵守隔离规则。'),
     candsData && candsData.length > 0 ? h('div', {
@@ -2526,7 +2560,7 @@ function ManualCleanupCard({ ctrl }) {
     candsData && candsData.length > 20 ? h('div', null,
       h(Button, {
         tone: 'ghost', disabled: ctrl.anyBusy, onClick: ctrl.toggleShowAllCands,
-      }, ctrl.showAllCands ? '收起（仅显示前 20 条）' : `共 ${candsData.length} 条，显示全部`)) : null,
+      }, ctrl.showAllCands ? '收起（仅显示前 20 条）' : `显示全部（已获取 ${candsData.length} 条）`)) : null,
     hiddenSelectedCount > 0 ? h(Callout, { tone: 'info' },
       `已选 ${ctrl.selectedIds.length} 个，其中 ${hiddenSelectedCount} 个不在当前排序的前 100 条内；这些勾选仍保留，点「删除所选」会一起处理。`) : null,
     h('div', { className: 'aac-actions' },

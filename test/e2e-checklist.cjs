@@ -50,11 +50,65 @@ function readStateFile(home) {
   return JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
 }
 
+// DSH 0.3 workspaceRegistry 服务替身：与宿主一样通过异步方法读写同一份 workspace.json。
+function makeRegistry(home) {
+  const read = () => JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8').replace(/^\uFEFF/, ''))
+  const write = (json) => writeRegistry(home, json.global ? json.global.archivedSessionIds || [] : [], (json.tables && json.tables.workspaces) || {})
+  const registry = {
+    async list() {
+      const json = read()
+      const rows = (json.tables && json.tables.workspaces) || {}
+      return Object.keys(rows).map((key) => ({
+        id: key,
+        path: rows[key].path,
+        title: rows[key].title,
+        sessionIds: Array.isArray(rows[key].sessionIds) ? rows[key].sessionIds.slice() : [],
+        async attachSession(raw) {
+          const next = read()
+          const row = next.tables.workspaces[key]
+          if (!Array.isArray(row.sessionIds)) row.sessionIds = []
+          if (!row.sessionIds.includes(raw)) row.sessionIds.unshift(raw)
+          write(next)
+        },
+        async detachSession(raw) {
+          const next = read()
+          const row = next.tables.workspaces[key]
+          row.sessionIds = (Array.isArray(row.sessionIds) ? row.sessionIds : []).filter((id) => id !== raw)
+          write(next)
+        },
+      }))
+    },
+    async archiveSession(raw) {
+      const next = read()
+      if (!next.global) next.global = {}
+      if (!Array.isArray(next.global.archivedSessionIds)) next.global.archivedSessionIds = []
+      if (!next.global.archivedSessionIds.includes(raw)) next.global.archivedSessionIds.push(raw)
+      write(next)
+    },
+    async unarchiveSession(raw) {
+      const next = read()
+      if (!next.global) next.global = {}
+      if (!Array.isArray(next.global.archivedSessionIds)) next.global.archivedSessionIds = []
+      next.global.archivedSessionIds = next.global.archivedSessionIds.filter((id) => id !== raw)
+      write(next)
+    },
+  }
+  Object.defineProperty(registry, 'archivedSessionIds', {
+    enumerable: true,
+    get() {
+      const json = read()
+      return Array.isArray(json.global && json.global.archivedSessionIds) ? json.global.archivedSessionIds.slice() : []
+    },
+  })
+  return registry
+}
+
 async function startHost(home, config, opts = {}) {
   let handler = null
   let route = null
   const logs = []
   const saved = []
+  const registry = makeRegistry(home)
   const ctx = {
     logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
     effect: (fn) => { fn(); return () => {} },
@@ -62,6 +116,7 @@ async function startHost(home, config, opts = {}) {
     webServer: { register: (registered) => { route = registered; handler = registered.handler; return () => {} } },
     get: (name) => {
       if (name === 'configEditor') return { edit: async (_e, fn) => { saved.push(fn({})) } }
+      if (name === 'workspaceRegistry') return registry
       return undefined
     },
     fiber: { entry: {} },

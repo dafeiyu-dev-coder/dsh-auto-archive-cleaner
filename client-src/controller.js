@@ -29,7 +29,7 @@ function useCleanerController() {
   const [trash, setTrash] = React.useState({ loading: true, error: '', data: null })
   const [stats, setStats] = React.useState({ loading: true, error: '', data: null })
   const [history, setHistory] = React.useState({ loading: true, error: '', data: null })
-  const [cands, setCands] = React.useState({ loading: true, error: '', data: null })
+  const [cands, setCands] = React.useState({ loading: true, error: '', data: null, total: null })
 
   const formRef = React.useRef(null)
   const savedFormRef = React.useRef(null)
@@ -130,7 +130,10 @@ function useCleanerController() {
       const j = await getJson('/candidates?sort=' + encodeURIComponent(wanted))
       if (mine !== seq.current.cands) return
       const items = Array.isArray(j.items) ? j.items : []
-      setCands({ loading: false, error: '', data: items })
+      // 新后端会返回截断前的总候选数 total；旧后端没有该字段时退回已返回条数，不能把它当总数展示。
+      const totalRaw = Number(j.total)
+      const total = j.total != null && Number.isFinite(totalRaw) && totalRaw >= items.length ? Math.floor(totalRaw) : items.length
+      setCands({ loading: false, error: '', data: items, total })
       // 只有服务端确认了这次请求，才切换高亮：失败时旧列表仍对应旧的排序方式。
       setCandSort(wanted)
       // 读取失败时不动已有勾选。只有调用方显式传 keepPicked=false 时才按返回列表裁剪勾选；
@@ -222,19 +225,27 @@ function useCleanerController() {
         setStatus({ tone: 'error', text: `保存失败：${errors[0]}` })
         return
       }
-      // 后端已接受：先把提交的规范化值作为新基线，并立即让 state.config 反映已保存配置。
+      // 新后端会回传已接受并归一化后的 patch（saved）。优先采用它：本地 config、保存基线与
+      // 后续危险操作提示都以服务端确认值为准，避免把前端提交值当成已生效配置。
+      // 旧后端没有 saved 时退回使用刚提交并校验过的 checked.patch。
+      const savedPatch = j.saved && typeof j.saved === 'object' && !Array.isArray(j.saved) ? j.saved : null
+      const acceptedPatch = savedPatch || checked.patch
+      const baseConfig = state.config && typeof state.config === 'object' ? state.config : {}
+      const nextConfig = { ...baseConfig, ...acceptedPatch }
+      const nextForm = formFromConfig(nextConfig)
+      // 后端已接受：先把确认值作为新基线，并立即让 state.config 反映已保存配置。
       // 这样即使随后 /state 热重载轮询失败，隔离区天数等提示文案也与实际保存值一致；
       // /state 轮询只用于确认服务端归一化配置并刷新 lastSummary。
-      putSavedForm(checked.form)
-      putForm(checked.form)
+      putSavedForm(nextForm)
+      putForm(nextForm)
       setFormEpoch((n) => n + 1)
       setFieldErrors([])
       setState((prev) => ({
         ...prev,
-        config: { ...(prev.config && typeof prev.config === 'object' ? prev.config : {}), ...checked.patch },
+        config: { ...(prev.config && typeof prev.config === 'object' ? prev.config : {}), ...acceptedPatch },
         error: '',
       }))
-      const expected = JSON.stringify(checked.form)
+      const expected = JSON.stringify(nextForm)
       let applied = false
       // 保存会触发热重载；/state 可能短暂仍返回旧配置或暂时不可用，因此做几次有上限的短轮询。
       for (let attempt = 0; attempt < 6 && !applied; attempt += 1) {
@@ -252,8 +263,16 @@ function useCleanerController() {
           // 配置可能刚保存、插件正在重载：后面继续短轮询，最后有明确提示。
         }
       }
-      if (applied) setStatus({ tone: 'ok', text: '已保存，插件会重新加载生效。' })
-      else setStatus({ tone: 'warn', text: '配置已保存，但暂时没有读到刷新后的服务端配置；当前显示刚保存的值，稍后可重试读取。' })
+      if (applied || savedPatch) {
+        // 服务端已回传确认值（saved）时，即使 /state 尚未读到一致配置也不算未生效：
+        // 本地已采用确认值，等热重载完成后刷新概况即可。
+        setStatus({
+          tone: 'ok',
+          text: applied ? '已保存，插件会重新加载生效。' : '已保存，插件会重新加载生效；服务端确认值已采用，稍后可刷新查看。',
+        })
+      } else {
+        setStatus({ tone: 'warn', text: '配置已保存，但暂时没有读到刷新后的服务端配置；当前显示刚保存的值，稍后可重试读取。' })
+      }
     } catch (error) {
       setStatus({ tone: 'error', text: `保存失败：${errText(error)}` })
     } finally {

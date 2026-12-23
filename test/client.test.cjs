@@ -307,7 +307,7 @@ test('「雾青极光」仅通过作用域语义变量配色，含明暗 token�
     ['--aac-card', '#ffffff', '#0f1822'], ['--aac-elevated', '#f1f6f8', '#142331'],
     ['--aac-border', '#d7e3e8', '#25394a'], ['--aac-accent-a', '#0f766e', '#5eead4'],
     ['--aac-accent-b', '#0369a1', '#7dd3fc'], ['--aac-button-ink', '#ffffff', '#042f2e'],
-    ['--aac-success', '#15803d', '#86efac'], ['--aac-warning', '#b45309', '#fcd34d'],
+    ['--aac-success', '#15803d', '#86efac'], ['--aac-warning', '#92400e', '#fcd34d'],
     ['--aac-danger', '#be123c', '#fda4af'],
   ]) {
     const line = `${pair[0]}: light-dark(${pair[1]}, ${pair[2]});`;
@@ -621,6 +621,10 @@ function createControllerHarness() {
       if (url === '/delete') return { httpOk: true, status: 200, data: { ok: true, deleted: 1, bytes: 5, logs: [] } };
       if (url === '/config') {
         if (world.writeConfig) world.config = { ...world.config, ...body };
+        // 新后端会把已接受并归一化后的 patch 放在 saved 里；由用例按需开启。
+        if (world.savedNormalize) {
+          return { httpOk: true, status: 200, data: { ok: true, saved: world.savedNormalize({ ...body }) } };
+        }
         // 模拟配置热重载窗口内 /state 仍返回旧配置：不立刻刷新 world.config。
         return { httpOk: true, status: 200, data: { ok: true } };
       }
@@ -702,4 +706,146 @@ test('POST /config 成功后立即采用已接受的归一化配置，提示文�
   ctrl = h.render();
   assert.match(ctrl.status.text, /已永久删除/);
   assert.doesNotMatch(ctrl.status.text, /已移入隔离区/);
+});
+
+test('trashDays / autoArchiveDays / protectActiveMinutes 只接受整数，小数被表单拒绝', () => {
+  const m = loadPure('form-model.js', ['NUM_DEFAULTS', 'NUMBERS', 'LIMITS', 'validateForm']);
+  const base = { ...m.NUM_DEFAULTS, protectIds: '', protectTitles: '', protectWorkspaces: '', notifyWebhook: '' };
+  for (const key of ['trashDays', 'autoArchiveDays', 'protectActiveMinutes']) {
+    assert.equal(m.LIMITS[key][2], true, `${key} 应要求整数`);
+    const def = m.NUMBERS.find(([k]) => k === key);
+    assert.match(def[1], /只能填整数/, `${key} 标签应说明只能填整数`);
+    const frac = m.validateForm({ ...base, [key]: 0.5 });
+    assert.ok(frac.errors.some((text) => text.includes('必须是整数')), `${key}=0.5 应被拒绝`);
+    assert.equal(frac.patch[key], undefined, `${key}=0.5 不应进入提交 patch`);
+    const okForm = m.validateForm({ ...base, [key]: 2 });
+    assert.deepEqual(Array.from(okForm.errors), []);
+    assert.equal(okForm.patch[key], 2);
+  }
+  // 其它允许小数的字段语义不变
+  const grace = m.validateForm({ ...base, graceHours: 1.5, trashDays: 1 });
+  assert.deepEqual(Array.from(grace.errors), []);
+  assert.equal(grace.patch.graceHours, 1.5);
+  assert.equal(grace.patch.trashDays, 1);
+});
+
+test('POST /config 返回 saved 时采用服务端确认值，且不因 /state 尚不匹配而误报', async () => {
+  const h = createControllerHarness();
+  let ctrl = await h.mount();
+  assert.equal(ctrl.savedTrashDays, 7);
+  // 服务端确认值为 3（规范化结果），与前端提交的 5 不同；/state 仍返回旧配置 7（热重载窗口）。
+  h.world.savedNormalize = (patch) => ({ ...patch, trashDays: 3 });
+  ctrl.updateForm({ trashDays: 5 });
+  ctrl = h.render();
+  await ctrl.save();
+  ctrl = h.render();
+  assert.equal(ctrl.state.config.trashDays, 3, 'state.config 应采用 saved');
+  assert.equal(ctrl.savedTrashDays, 3, '危险操作提示应使用服务端确认值');
+  assert.equal(ctrl.form.trashDays, 3);
+  assert.equal(ctrl.savedForm.trashDays, 3);
+  assert.equal(ctrl.dirty, false);
+  assert.equal(ctrl.busy, null);
+  assert.equal(ctrl.status.tone, 'ok');
+  assert.doesNotMatch(ctrl.status.text, /暂时没有读到|稍后可重试读取|当前显示刚保存的值/);
+  assert.equal(h.world.config.trashDays, 7, '此用例中服务端 /state 仍是旧值');
+  assert.ok(h.world.posts.some((post) => post.url === '/config' && plain(post.body).trashDays === 5), '提交的是用户填写的值');
+  // 之后的删除提示使用确认值：移入隔离区并保留 3 天
+  await ctrl.doDelete(['a']);
+  ctrl = h.render();
+  assert.match(ctrl.status.text, /已移入隔离区/);
+  assert.match(ctrl.status.text, /隔离区保留 3 天/);
+});
+
+function nodeText(node) {
+  if (node == null || node === false) return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join('');
+  if (typeof node !== 'object') return '';
+  // SectionHeader 的 actions 是 prop（真实组件会把它渲染出来），测试里一并收集。
+  return nodeText(node.props && node.props.children) + nodeText(node.props && node.props.actions);
+}
+
+// 渲染 views.js 的纯展示组件：React/子组件都用轻量替身，只验证产出的元素树与文案。
+function loadViewsForRender() {
+  const sandbox = {
+    URL,
+    h: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    React: { useState: (value) => [value, () => {}], useEffect: () => {} },
+    fmtSize: (bytes) => `${Number(bytes) || 0} B`,
+    fmtWhen: () => '',
+    CAND_SORT_OPTIONS: [['age-desc', '最旧在前'], ['size-desc', '体积从大到小'], ['size-asc', '体积从小到大']],
+    Card: 'Card', SectionHeader: 'SectionHeader', Callout: 'Callout', Button: 'Button', Icon: 'Icon',
+    EmptyState: 'EmptyState', RetryCallout: 'RetryCallout',
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    read(path.join(SRC_DIR, 'views.js')) + '\n;globalThis.__aac = { ManualCleanupCard, OperationsCard };',
+    sandbox,
+    { filename: 'views-bundle.js' }
+  );
+  return sandbox.__aac;
+}
+
+test('手动清理候选文案：按服务端 total 显示“前 N 条 / 共 M 个候选”，旧响应不冒称总数', () => {
+  const { ManualCleanupCard } = loadViewsForRender();
+  const many = Array.from({ length: 100 }, (_, i) => ({ id: 's' + i, workspace: 'w', ageDays: i, size: 10 * (i + 1), archived: false }));
+  const ctrl = (cands, extra) => ({
+    cands, anyBusy: false, candSort: 'age-desc', savedTrashDays: 7, picked: {}, selectedIds: [],
+    showAllCands: false, confirmDelete: false, busy: null, ...extra,
+  });
+  const truncated = nodeText(ManualCleanupCard({ ctrl: ctrl({ loading: false, error: '', data: many, total: 250 }) }));
+  assert.match(truncated, /前 100 条 \/ 共 250 个候选/);
+  assert.doesNotMatch(truncated, /共 100 个候选/);
+  assert.match(truncated, /显示全部（已获取 100 条）/);
+  assert.doesNotMatch(truncated, /共 100 条，显示全部/);
+
+  const complete = nodeText(ManualCleanupCard({ ctrl: ctrl({ loading: false, error: '', data: many.slice(0, 40), total: 40 }) }));
+  assert.match(complete, /共 40 个候选/);
+  assert.doesNotMatch(complete, /前 40 条/);
+  assert.match(complete, /显示全部（已获取 40 条）/);
+
+  const legacy = nodeText(ManualCleanupCard({ ctrl: ctrl({ loading: false, error: '', data: many }) }));
+  assert.match(legacy, /共 100 个候选/, '旧响应缺 total 时退回 items.length');
+  assert.doesNotMatch(legacy, /前 100 条/);
+});
+
+test('保存与执行区的 status live region 常驻，仅文本随状态变化', () => {
+  const { OperationsCard } = loadViewsForRender();
+  const base = {
+    status: null, fieldErrors: [], logs: [], details: [], busy: null, anyBusy: false, dirty: false, confirmRun: false,
+    save() {}, discardChanges() {}, applyObserveMode() {}, preview() {}, onRunClick() {}, doNotifyTest() {}, resultActionLabel: () => '',
+  };
+  const findStatus = (tree) => findNode(tree, (node) => node.props && node.props.role === 'status' && node.props['aria-live'] === 'polite');
+  const region1 = findStatus(OperationsCard({ ctrl: base }));
+  assert.ok(region1, '无状态时 role=status / aria-live=polite 的节点也应存在');
+  assert.equal(nodeText(region1), '');
+  assert.equal(region1.props['aria-atomic'], 'true');
+  const region2 = findStatus(OperationsCard({ ctrl: { ...base, status: { tone: 'ok', text: '已保存，插件会重新加载生效。' } } }));
+  assert.ok(region2);
+  assert.equal(region2.props.className, region1.props.className, '状态出现时沿用同一个常驻节点');
+  assert.match(nodeText(region2), /已保存，插件会重新加载生效/);
+  const region3 = findStatus(OperationsCard({ ctrl: { ...base, status: { tone: 'error', text: '保存失败：权限不足' } } }));
+  assert.ok(region3, '错误文案也走同一个常驻 status 区域');
+  assert.match(nodeText(region3), /保存失败：权限不足/);
+});
+
+test('浅色主题 warning 按钮与 placeholder 达到 AA 对比度，暗色保持原值', () => {
+  const theme = read(path.join(SRC_DIR, 'theme.js'));
+  assert.match(theme, /--aac-warning: light-dark\(#92400e, #fcd34d\);/);
+  assert.match(theme, /--aac-warning: #fcd34d;/);
+  assert.match(theme, /::placeholder \{\s*color: var\(--aac-muted\);\s*opacity: 1;/);
+  const hex = (value) => [0, 2, 4].map((i) => parseInt(value.slice(1 + i, 3 + i), 16));
+  const lum = (rgb) => {
+    const f = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(rgb[0]) + 0.7152 * f(rgb[1]) + 0.0722 * f(rgb[2]);
+  };
+  const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const mix = (a, b, p) => a.map((v, i) => v * p + b[i] * (1 - p));
+  const white = [255, 255, 255];
+  const lightWarn = hex('#92400e');
+  assert.ok(contrast(lightWarn, mix(lightWarn, white, 0.11)) >= 4.5, '浅色 warning 按钮常态需 >= 4.5:1');
+  assert.ok(contrast(lightWarn, mix(lightWarn, white, 0.17)) >= 4.5, '浅色 warning 按钮 hover 需 >= 4.5:1');
+  const darkWarn = hex('#fcd34d');
+  assert.ok(contrast(darkWarn, mix(darkWarn, hex('#0f1822'), 0.11)) >= 4.5, '暗色 warning 按钮保持可读');
+  assert.ok(contrast(hex('#56707b'), hex('#f8fbfc')) >= 4.5, '浅色 placeholder 不透明后需 >= 4.5:1');
 });

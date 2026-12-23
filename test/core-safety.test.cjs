@@ -95,7 +95,7 @@ test('跨卷恢复：cp 成功但 rm 隔离区原条目中途失败，回滚回�
         return realRm(p, o)
       },
     }
-    const res = t.restoreFromTrash(paths, name, 24, ops)
+    const res = await t.restoreFromTrash(paths, name, 24, ops)
     assert.equal(res.ok, false)
     assert.ok(rmCalls >= 1)
     // 必须保住完整副本：回滚后隔离区原条目应完整；sessions 下不留半成品
@@ -140,7 +140,7 @@ test('跨卷恢复：cp 成功、rm 失败且回滚复制也失败时保留 dest
         return realRm(p, o)
       },
     }
-    const res = t.restoreFromTrash(paths, name, 24, ops)
+    const res = await t.restoreFromTrash(paths, name, 24, ops)
     assert.equal(res.ok, false)
     assert.equal(res.preservedAt, dest)
     assert.equal(fs.readFileSync(path.join(dest, 'session.v4.jsonl.zstd'), 'utf8'), log)
@@ -246,7 +246,7 @@ test('新格式隔离区条目缺 sidecar：判为元数据丢失，不按旧格
     assert.match(entry.reason, /元数据丢失/)
     assert.equal(t.listTrashEntries(paths.trash).find((x) => x.name === name).valid, false)
 
-    const res = t.restoreFromTrash(paths, name)
+    const res = await t.restoreFromTrash(paths, name)
     assert.equal(res.ok, false)
     assert.deepEqual(fs.readdirSync(paths.sessions), ['--w--'], '不得在 sessions 下创建垃圾工作区')
     assert.equal(fs.existsSync(path.join(paths.sessions, '--w--', 'session-s1')), false)
@@ -267,7 +267,7 @@ test('doctorFix：体检后出现的新会话不会被递归删除', async () =>
     fs.mkdirSync(rechecked, { recursive: true })
     fs.mkdirSync(normal, { recursive: true })
 
-    const res1 = doctor.doctorFix(paths, null, {
+    const res1 = await doctor.doctorFix(paths, null, {
       // 删除前复查时“看到”目录已经不空：必须跳过
       readdirSync: (p) => (path.resolve(p) === path.resolve(rechecked) ? ['new-session'] : fs.readdirSync(p)),
     })
@@ -279,7 +279,7 @@ test('doctorFix：体检后出现的新会话不会被递归删除', async () =>
     // 非递归 rmdir 会因 ENOTEMPTY 失败，会话必须保留。
     const late = path.join(paths.sessions, '--late--')
     fs.mkdirSync(late, { recursive: true })
-    const res2 = doctor.doctorFix(paths, null, {
+    const res2 = await doctor.doctorFix(paths, null, {
       rmdirSync: (p) => {
         fs.writeFileSync(path.join(p, 'new-session.sentinel'), 'x')
         return fs.rmdirSync(p)

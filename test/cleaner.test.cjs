@@ -48,10 +48,88 @@ function writeState(home, seen, retry) {
   )
 }
 
+// 模拟 DSH 0.3 的 workspaceRegistry 服务：所有测试中的注册表写入都走这套异步接口，
+// 与宿主一样先 unarchive/archive，再 attach/detach；文件内容始终是测试可读的 workspace.json。
+function readRegistryFile(home) {
+  return JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8').replace(/^\uFEFF/, ''))
+}
+
+function writeRegistryFile(home, json) {
+  fs.mkdirSync(path.join(home, 'storages'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'storages', 'workspace.json'), JSON.stringify(json))
+}
+
+function makeRegistry(home, options = {}) {
+  const registry = {
+    async list() {
+      const json = readRegistryFile(home)
+      const rows = json.tables && json.tables.workspaces ? json.tables.workspaces : {}
+      return Object.keys(rows).map((key) => ({
+        id: key,
+        path: rows[key].path,
+        title: rows[key].title,
+        sessionIds: Array.isArray(rows[key].sessionIds) ? rows[key].sessionIds.slice() : [],
+        async attachSession(raw) {
+          if (options.attachFails) throw new Error('attach rejected')
+          const next = readRegistryFile(home)
+          const row = next.tables.workspaces[key]
+          if (!Array.isArray(row.sessionIds)) row.sessionIds = []
+          if (!row.sessionIds.includes(raw)) row.sessionIds.unshift(raw)
+          writeRegistryFile(home, next)
+        },
+        async detachSession(raw) {
+          if (options.detachFails) throw new Error('detach rejected')
+          const next = readRegistryFile(home)
+          const row = next.tables.workspaces[key]
+          row.sessionIds = (Array.isArray(row.sessionIds) ? row.sessionIds : []).filter((id) => id !== raw)
+          writeRegistryFile(home, next)
+        },
+      }))
+    },
+    async archiveSession(raw) {
+      if (options.archiveFails) throw new Error('archive rejected')
+      const next = readRegistryFile(home)
+      if (!next.global) next.global = {}
+      if (!Array.isArray(next.global.archivedSessionIds)) next.global.archivedSessionIds = []
+      if (!next.global.archivedSessionIds.includes(raw)) next.global.archivedSessionIds.push(raw)
+      writeRegistryFile(home, next)
+    },
+    async unarchiveSession(raw) {
+      if (options.unarchiveFails) throw new Error('unarchive rejected')
+      const next = readRegistryFile(home)
+      if (!next.global) next.global = {}
+      if (!Array.isArray(next.global.archivedSessionIds)) next.global.archivedSessionIds = []
+      next.global.archivedSessionIds = next.global.archivedSessionIds.filter((id) => id !== raw)
+      writeRegistryFile(home, next)
+    },
+  }
+  Object.defineProperty(registry, 'archivedSessionIds', {
+    enumerable: true,
+    get() {
+      const json = readRegistryFile(home)
+      return Array.isArray(json.global && json.global.archivedSessionIds) ? json.global.archivedSessionIds.slice() : []
+    },
+  })
+  return registry
+}
+
+function makeCtx(home, logs, options = {}) {
+  const registry = options.registry || makeRegistry(home, options.registryOptions || {})
+  return {
+    logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
+    effect: () => {},
+    get: (name) => {
+      if (name === 'workspaceRegistry') return registry
+      if (name === 'sessions') return options.sessionsStore
+      return undefined
+    },
+  }
+}
+
 async function runOnce(home, config) {
   const logs = []
   const mod = await loadPlugin()
-  const ctx = { logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) }, effect: () => {} }
+  const ctx = makeCtx(home, logs)
   // 老用例造的都是“刚写出来”的目录；活动保护默认 5 分钟会把它们全挡住，所以这里默认关掉，
   // 专门测保护的用例自己传 protectActiveMinutes。
   mod.apply(ctx, { home, startupDelaySeconds: 0, intervalMinutes: 600, protectActiveMinutes: 0, ...config })
@@ -399,7 +477,7 @@ test('恢复会话会重新挂回工作区', async () => {
     assert.equal(encodeWorkspaceDir('D:\\插件'), wsDir)
     const trash = path.join(home, 'auto-archive-cleaner', 'trash')
     const target = moveToTrash(dir, trash, 'rs1', {})
-    const res = restoreFromTrash({ sessions: path.join(home, 'sessions'), trash, registry: path.join(home, 'storages', 'workspace.json') }, path.basename(target))
+    const res = await restoreFromTrash({ sessions: path.join(home, 'sessions'), trash, registry: path.join(home, 'storages', 'workspace.json') }, path.basename(target), 24, undefined, { ctx: makeCtx(home, []) })
     assert.equal(res.ok, true)
     const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
     assert.deepEqual(reg.tables.workspaces.r1.sessionIds, ['session-rs1'])
@@ -482,13 +560,19 @@ function startHost(home, config, opts = {}) {
   let handler = null
   let route = null
   const logs = []
+  const registry = opts.registry || makeRegistry(home, opts.registryOptions || {})
   const ctx = {
     logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
     effect: (fn) => { fn(); return () => {} },
     // 与 DSH 0.3 的 WebServer 对齐：register 收完整路由对象（含 auth），准入由宿主完成，
     // 宿主放行后才会调用 handler。这里不提供 connection 服务。
     webServer: { register: (registered) => { route = registered; handler = registered.handler; return () => {} } },
-    get: () => undefined,
+    get: (name) => {
+      if (name === 'workspaceRegistry') return registry
+      if (name === 'sessions') return opts.sessionsStore
+      if (name === 'configEditor') return opts.configEditor
+      return undefined
+    },
   }
   return loadPlugin().then((mod) => {
     mod.apply(ctx, { home, startupDelaySeconds: 600, intervalMinutes: 600, ...config })
@@ -769,11 +853,12 @@ test('总开关关闭时设置接口仍然可用', async () => {
   }
 })
 
-test('执行窗口的 -1 表示全天', async () => {
+test('执行窗口只有两端都为 -1 才表示全天，单端 -1 不放行', async () => {
   const mod = await loadPlugin()
   const { inRunWindow } = mod.__test
-  assert.equal(inRunWindow(-1, 5, 3), true)
-  assert.equal(inRunWindow(2, -1, 3), true)
+  assert.equal(inRunWindow(-1, -1, 3), true)
+  assert.equal(inRunWindow(-1, 5, 3), false)
+  assert.equal(inRunWindow(2, -1, 3), false)
   assert.equal(inRunWindow(8, 12, 9), true)
   assert.equal(inRunWindow(8, 12, 13), false)
   assert.equal(inRunWindow(22, 6, 2), true)
@@ -1416,11 +1501,11 @@ test('裸 UUID 老会话：自动归档写原始 id，隔离区保留原目录�
     assert.equal(meta.id, id, 'sidecar 应保留原始目录名')
     assert.equal(meta.workspace, wsDir)
 
-    const res = mod.__test.restoreFromTrash({
+    const res = await mod.__test.restoreFromTrash({
       sessions: path.join(home, 'sessions'),
       trash,
       registry: path.join(home, 'storages', 'workspace.json'),
-    }, entries[0])
+    }, entries[0], 24, undefined, { ctx: makeCtx(home, []) })
     assert.equal(res.ok, true, JSON.stringify(res))
     assert.equal(res.id, id)
     assert.equal(fs.existsSync(path.join(dir, 'session.v4.jsonl.zstd')), true)
@@ -1450,11 +1535,11 @@ test('旧版隔离区条目（id 被去掉 session- 前缀）恢复时按日志 
     fs.mkdirSync(entry, { recursive: true })
     const header = { type: 'session', version: 4, id: 'session-legacy1', createdAt: Date.now(), cwd: 'D:\\legacy' }
     fs.writeFileSync(path.join(entry, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from(JSON.stringify(header) + '\n')))
-    const res = mod.__test.restoreFromTrash({
+    const res = await mod.__test.restoreFromTrash({
       sessions: path.join(home, 'sessions'),
       trash,
       registry: path.join(home, 'storages', 'workspace.json'),
-    }, name)
+    }, name, 24, undefined, { ctx: makeCtx(home, []) })
     assert.equal(res.ok, true, JSON.stringify(res))
     assert.equal(res.id, 'session-legacy1')
     assert.equal(fs.existsSync(path.join(home, 'sessions', wsName, 'session-legacy1', 'session.v4.jsonl.zstd')), true)
@@ -1726,7 +1811,7 @@ test('手动删除注册表失败时返回 partial，文件已移走且记 pendi
     fs.mkdirSync(prefix, { recursive: true })
     fs.writeFileSync(path.join(prefix, 'workspace.json'), '{broken json')
     const mod = await loadPlugin()
-    const res = mod.__test.manualDelete(pathsOf(home), ['mp1'], { trashDays: 7, protectActiveMinutes: 0 }, null)
+    const res = await mod.__test.manualDelete(pathsOf(home), ['mp1'], { trashDays: 7, protectActiveMinutes: 0 }, null, { ctx: makeCtx(home, []) })
     assert.equal(res.deleted, 1)
     assert.equal(res.ok, false)
     assert.equal(res.partial, true)
@@ -1855,6 +1940,211 @@ test('已归档会话也能按前缀投影缓存被工作区白名单保护', as
     writeState(home, { wsarch1: Date.now() - 25 * 3_600_000 })
     await runOnce(home, { graceHours: 24, protect: { workspaces: [wsPath] } })
     assert.equal(fs.existsSync(dir), true, '宽限期到了也应被工作区白名单保护')
+  } finally {
+    cleanup(home)
+  }
+})
+
+// ---------- 1.14.3 故障边界回归 ----------
+
+test('宿主 Session Store 里仍然存活的会话受保护（不依赖环境变量）', async () => {
+  const home = makeHome()
+  try {
+    const dirA = addSession(home, '--w--', 'live1', 30)
+    const dirB = addSession(home, '--w--', 'live2', 30)
+    const dirC = addSession(home, '--w--', 'live3', 30)
+    writeRegistry(home, ['session-live1', 'session-live2', 'session-live3'])
+    writeState(home, { live1: Date.now() - 25 * 3_600_000, live2: Date.now() - 25 * 3_600_000, live3: Date.now() - 25 * 3_600_000 })
+    const store = { list: () => [{ header: { id: 'session-live1' } }, { id: 'session-live2' }] }
+    const host = await startHost(home, { graceHours: 24, protectActiveMinutes: 0 }, { sessionsStore: store })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.status, 200)
+    assert.equal(fs.existsSync(dirA), true, 'header.id 存活会话应受保护')
+    assert.equal(fs.existsSync(dirB), true, '.id 存活会话应受保护')
+    assert.equal(fs.existsSync(dirC), false, '非存活会话应可正常清理')
+    assert.ok(r.payload.reasons.currentSession >= 2, JSON.stringify(r.payload.reasons))
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('自动归档写入注册表失败时不删除该会话，返回 ok:false 并计入 failed', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'arfail1', 30)
+    writeRegistry(home, [])
+    const host = await startHost(home, {
+      autoArchiveDays: 7, idleDays: 7, idleIncludeActive: true, graceHours: 0, protectActiveMinutes: 0,
+    }, { registryOptions: { archiveFails: true } })
+    const r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.deleted, 0, JSON.stringify(r.payload))
+    assert.equal(r.payload.ok, false)
+    assert.ok(r.payload.reasons.failed >= 1, JSON.stringify(r.payload.reasons))
+    assert.equal(fs.existsSync(dir), true, '自动归档未成功时不能继续删除文件')
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, [])
+    const st = await host.call('GET', '/auto-archive-cleaner/api/state')
+    assert.ok(st.payload.lastSummary.reasons.failed >= 1)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('删除后注册表清理失败：返回 partial，保留 pendingCleanup，下一轮服务恢复后补清', async () => {
+  const home = makeHome()
+  try {
+    const dir = addSession(home, '--w--', 'pendfail1', 30)
+    writeRegistry(home, ['session-pendfail1'])
+    writeState(home, { pendfail1: Date.now() - 25 * 3_600_000 })
+    const failedHost = await startHost(home, { graceHours: 24, protectActiveMinutes: 0, trashDays: 0 }, {
+      registryOptions: { unarchiveFails: true, detachFails: true },
+    })
+    const r = await failedHost.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.deleted, 1, JSON.stringify(r.payload))
+    assert.equal(r.payload.ok, false)
+    assert.equal(r.payload.partial, true)
+    assert.ok(Array.isArray(r.payload.warnings) && r.payload.warnings.length > 0)
+    assert.equal(fs.existsSync(dir), false)
+    let st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.ok(st.pendingCleanup.includes('pendfail1'), JSON.stringify(st.pendingCleanup))
+    let reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, ['session-pendfail1'])
+
+    // 新实例服务正常：下一轮先补清注册表，不再重复删除
+    const healthyHost = await startHost(home, { graceHours: 24, protectActiveMinutes: 0, trashDays: 0 })
+    const retry = await healthyHost.call('POST', '/auto-archive-cleaner/api/run', {})
+    assert.equal(retry.status, 200)
+    assert.equal(retry.payload.deleted, 0)
+    assert.equal(retry.payload.ok, true, JSON.stringify(retry.payload.warnings))
+    reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, [])
+    st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    assert.deepEqual(st.pendingCleanup, [])
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('恢复时取消归档失败：回滚已写入的工作区成员关系，文件回到隔离区且不丢隔离', async () => {
+  const home = makeHome()
+  try {
+    const wsPath = 'D:\\rbws'
+    const mod = await loadPlugin()
+    const wsDir = mod.__test.encodeWorkspaceDir(wsPath)
+    const dir = addRawSession(home, wsDir, 'session-rb1', 30)
+    writeRegistryFile(home, {
+      unit: { name: 'workspace', version: 2 },
+      global: { archivedSessionIds: ['session-rb1'] },
+      tables: { workspaces: { w1: { path: wsPath, title: 'rb', sessionIds: ['session-rb1'] } } },
+    })
+    writeState(home, { rb1: Date.now() - 25 * 3_600_000 })
+    await runOnce(home, { graceHours: 24, trashDays: 7, protectActiveMinutes: 0 })
+    assert.equal(fs.existsSync(dir), false, '会话应已移入隔离区')
+    const trash = path.join(home, 'auto-archive-cleaner', 'trash')
+    const entry = fs.readdirSync(trash).find((name) => !name.endsWith('.json'))
+    assert.ok(entry, '应有隔离区条目')
+    const res = await mod.__test.restoreFromTrash(pathsOf(home), entry, 24, undefined, {
+      ctx: makeCtx(home, [], { registryOptions: { unarchiveFails: true } }),
+    })
+    assert.equal(res.ok, false, JSON.stringify(res))
+    assert.equal(res.rolledBack, true, JSON.stringify(res))
+    assert.equal(res.unavailable, false)
+    assert.match(String(res.error), /取消归档|unarchive/i)
+    assert.equal(fs.existsSync(dir), false, '失败的恢复不应把目录留在会话区')
+    assert.equal(fs.existsSync(path.join(trash, entry, 'session.v4.jsonl.zstd')), true, '文件应完整回滚到隔离区等待重试')
+    const regAfter = readRegistryFile(home)
+    assert.deepEqual(regAfter.tables.workspaces.w1.sessionIds, [], '失败的恢复不能留下误挂载')
+    assert.deepEqual(regAfter.global.archivedSessionIds, [], '失败的恢复不能篡改归档集合')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('恢复时取消归档与补偿 detach 都失败：文件留在原位置，不制造悬空注册表条目', async () => {
+  const home = makeHome()
+  try {
+    const wsPath = 'D:\\rbws2'
+    const mod = await loadPlugin()
+    const wsDir = mod.__test.encodeWorkspaceDir(wsPath)
+    const dir = addRawSession(home, wsDir, 'session-rb2', 30)
+    writeRegistryFile(home, {
+      unit: { name: 'workspace', version: 2 },
+      global: { archivedSessionIds: ['session-rb2'] },
+      tables: { workspaces: { w1: { path: wsPath, title: 'rb2', sessionIds: ['session-rb2'] } } },
+    })
+    writeState(home, { rb2: Date.now() - 25 * 3_600_000 })
+    await runOnce(home, { graceHours: 24, trashDays: 7, protectActiveMinutes: 0 })
+    assert.equal(fs.existsSync(dir), false, '会话应已移入隔离区')
+    const trash = path.join(home, 'auto-archive-cleaner', 'trash')
+    const entry = fs.readdirSync(trash).find((name) => !name.endsWith('.json'))
+    assert.ok(entry, '应有隔离区条目')
+    const res = await mod.__test.restoreFromTrash(pathsOf(home), entry, 24, undefined, {
+      ctx: makeCtx(home, [], { registryOptions: { unarchiveFails: true, detachFails: true } }),
+    })
+    assert.equal(res.ok, false, JSON.stringify(res))
+    assert.equal(res.rolledBack, false, '补偿失败时不能假装已撤销恢复')
+    assert.equal(res.compensated, false)
+    assert.equal(res.preservedAt, dir)
+    assert.equal(fs.existsSync(dir), true, '文件必须留在原位置，避免注册表指向不存在的目录')
+    assert.equal(fs.existsSync(path.join(dir, 'session.v4.jsonl.zstd')), true, '完整日志不能丢')
+    assert.equal(fs.existsSync(path.join(trash, entry)), false, '隔离区目录已移出')
+    assert.equal(fs.existsSync(path.join(trash, entry + '.json')), false, '不再有用的隔离区清单不应残留')
+    const regAfter = readRegistryFile(home)
+    assert.deepEqual(regAfter.tables.workspaces.w1.sessionIds, ['session-rb2'], '注册表成员关系与目录位置一致')
+    assert.match(String(res.error), /未能撤回|补偿|悬空/)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('doctor 修复遇到注册表失败返回 ok:false，幽灵条目仍在', async () => {
+  const home = makeHome()
+  try {
+    writeRegistryFile(home, {
+      unit: { name: 'workspace', version: 2 },
+      global: { archivedSessionIds: ['session-ghost1'] },
+      tables: { workspaces: { w1: { path: 'D:\\ghost', title: 'ghost', sessionIds: ['session-ghost1'] } } },
+    })
+    const host = await startHost(home, {}, { registryOptions: { unarchiveFails: true, detachFails: true } })
+    const before = await host.call('GET', '/auto-archive-cleaner/api/doctor')
+    assert.ok(before.payload.report.ghostIds.includes('ghost1'), JSON.stringify(before.payload.report))
+    const fix = await host.call('POST', '/auto-archive-cleaner/api/fix', {})
+    assert.equal(fix.status, 500)
+    assert.equal(fix.payload.ok, false)
+    const after = await host.call('GET', '/auto-archive-cleaner/api/doctor')
+    assert.ok(after.payload.report.ghostIds.includes('ghost1'), '修复失败不能谎称已清理')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('candidates 返回排序后的 total（不是当前页条数）', async () => {
+  const home = makeHome()
+  try {
+    for (let i = 0; i < 4; i += 1) addSession(home, '--w--', `cand${i}`, 30 + i)
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const r = await host.call('GET', '/auto-archive-cleaner/api/candidates?sort=size-desc')
+    assert.equal(r.status, 200)
+    assert.equal(r.payload.total, 4)
+    assert.equal(r.payload.items.length, 4)
+    assert.equal(r.payload.sort, 'size-desc')
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('updateState 同一路径并发更新串行化且不丢字段', async () => {
+  const home = makeHome()
+  try {
+    writeState(home, {})
+    const store = await import(pathToFileURL(path.resolve(__dirname, '..', 'lib', 'store.js')).href)
+    const paths = pathsOf(home)
+    await Promise.all(Array.from({ length: 8 }, (_, i) => store.updateState(paths, (st) => ({ ...st, seen: { ...st.seen, [`conc${i}`]: i } }), null)))
+    const st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
+    for (let i = 0; i < 8; i += 1) assert.equal(st.seen[`conc${i}`], i, `并发更新字段 conc${i} 不应丢失`)
   } finally {
     cleanup(home)
   }

@@ -293,12 +293,16 @@ function OperationsCard({ ctrl }) {
       title: '保存与执行',
       description: '预览、清理和测试通知使用已保存配置；保存后会短暂轮询直到读到服务端已生效的配置。',
     }),
-    status ? h(Callout, {
+    // 常驻的 status live region：节点始终挂载，只更新文本，保证读屏器能播报后续状态变化。
+    h('div', {
+      className: 'aac-status-region',
+      role: 'status',
+      'aria-live': 'polite',
+      'aria-atomic': 'true',
+    }, status ? h(Callout, {
       tone: status.tone || 'info',
-      role: status.tone === 'error' ? 'alert' : 'status',
-      live: status.tone === 'error' ? 'assertive' : 'polite',
       className: 'aac-status',
-    }, status.text) : null,
+    }, status.text) : null),
     ctrl.fieldErrors.length > 0 ? h(Callout, { tone: 'error', role: 'alert' },
       h('div', { className: 'aac-callout__title' }, '请修正以下字段错误后再保存：'),
       ...ctrl.fieldErrors.map((err, index) => h('div', { key: index }, '• ' + err))) : null,
@@ -417,12 +421,21 @@ function ManualCleanupCard({ ctrl }) {
   const candsData = ctrl.cands.data
   const visibleIds = new Set((Array.isArray(candsData) ? candsData : []).map((c) => c && c.id))
   const hiddenSelectedCount = ctrl.selectedIds.filter((id) => !visibleIds.has(id)).length
+  // 服务端按排序只返回前 100 条时，列表长度不等于候选总数；优先使用服务端给出的 total。
+  const candsTotal = candsData
+    ? (typeof ctrl.cands.total === 'number' && Number.isFinite(ctrl.cands.total) && ctrl.cands.total >= candsData.length
+      ? ctrl.cands.total
+      : candsData.length)
+    : 0
+  const candsCountText = candsData
+    ? (candsTotal > candsData.length ? `前 ${candsData.length} 条 / 共 ${candsTotal} 个候选` : `共 ${candsTotal} 个候选`)
+    : ''
   return h(Card, { className: 'aac-manual' },
     h(SectionHeader, {
       eyebrow: 'MANUAL',
       title: '手动清理',
       actions: candsData ? h('span', { className: 'aac-hint' },
-        `共 ${candsData.length} 个候选${candsData.length > 20 ? (ctrl.showAllCands ? '；已展开全部' : '；默认显示前 20 条') : ''}`) : null,
+        `${candsCountText}${candsData.length > 20 ? (ctrl.showAllCands ? '；已展开全部已获取条目' : '；默认显示前 20 条') : ''}`) : null,
     }),
     h('p', { className: 'aac-hint' }, '勾选后点「删除所选」：按已保存配置执行，绕过白名单 / keepRecent / 单轮上限 / 执行窗口，但仍保护当前会话和最近写入的会话，并遵守隔离规则。'),
     candsData && candsData.length > 0 ? h('div', {
@@ -465,7 +478,7 @@ function ManualCleanupCard({ ctrl }) {
     candsData && candsData.length > 20 ? h('div', null,
       h(Button, {
         tone: 'ghost', disabled: ctrl.anyBusy, onClick: ctrl.toggleShowAllCands,
-      }, ctrl.showAllCands ? '收起（仅显示前 20 条）' : `共 ${candsData.length} 条，显示全部`)) : null,
+      }, ctrl.showAllCands ? '收起（仅显示前 20 条）' : `显示全部（已获取 ${candsData.length} 条）`)) : null,
     hiddenSelectedCount > 0 ? h(Callout, { tone: 'info' },
       `已选 ${ctrl.selectedIds.length} 个，其中 ${hiddenSelectedCount} 个不在当前排序的前 100 条内；这些勾选仍保留，点「删除所选」会一起处理。`) : null,
     h('div', { className: 'aac-actions' },
