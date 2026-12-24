@@ -8,24 +8,72 @@ on:
 permissions:
   contents: read
 
+# 同一 ref 上的并发 tag 发布排队而不取消；不同 tag 也不能同时上传。
+concurrency:
+  group: npm-publish-dsh-auto-archive-cleaner
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout tagged commit with main history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
       - name: Verify tag matches package version
         run: node scripts/check-release.cjs
+      - name: Ensure tagged commit is on main
+        shell: bash
+        run: |
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
       - name: Run tests
         run: npm test
       - name: Run e2e checklist
         run: npm run test:e2e
       - name: Check client bundle
         run: npm run check:client
+      - name: Refuse to republish a version already on npm
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs'
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'))
+          if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(String(pkg.version))) {
+            throw new Error(`refusing to publish non-stable version: ${pkg.version}`)
+          }
+          const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg.name)}`, {
+            headers: { accept: 'application/json' },
+          })
+          if (res.status !== 404) {
+            if (!res.ok) throw new Error(`registry lookup failed: HTTP ${res.status}`)
+            const doc = await res.json()
+            const versions = doc.versions || {}
+            const latest = (doc['dist-tags'] || {}).latest
+            if (Object.prototype.hasOwnProperty.call(versions, pkg.version)) {
+              throw new Error(`refusing to republish existing version ${pkg.name}@${pkg.version}`)
+            }
+            if (typeof latest !== 'string') throw new Error('registry has no stable latest dist-tag')
+            const parse = (v) => v.split('.').map(Number)
+            const [a, b, c] = parse(pkg.version)
+            const [x, y, z] = parse(latest)
+            if (!(a > x || (a === x && (b > y || (b === y && c > z))))) {
+              throw new Error(`target ${pkg.version} must be greater than registry latest ${latest}`)
+            }
+          }
+          console.log(`registry preflight passed for ${pkg.name}@${pkg.version}`)
+          NODE
       - name: Publish to npm
-        run: npm publish --access public
+        run: npm publish --access public --ignore-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

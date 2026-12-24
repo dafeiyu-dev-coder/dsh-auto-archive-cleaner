@@ -291,7 +291,7 @@ function OperationsCard({ ctrl }) {
     h(SectionHeader, {
       eyebrow: 'ACTIONS',
       title: '保存与执行',
-      description: '预览、清理和测试通知使用已保存配置；保存后会短暂轮询直到读到服务端已生效的配置。',
+      description: '预览、清理和测试通知使用已保存配置；保存后会在有限次数内轮询，确认服务端是否已经读到新配置。',
     }),
     // 常驻的 status live region：节点始终挂载，只更新文本，保证读屏器能播报后续状态变化。
     h('div', {
@@ -354,6 +354,19 @@ function OperationsCard({ ctrl }) {
       }, `${ctrl.resultActionLabel(d.action)} · ${d.id || '—'} · ${d.workspace || '—'}${d.size !== undefined ? ' · ' + fmtSize(d.size) : ''} · ${d.reason || '—'}`))) : null)
 }
 
+// 清理结果文案统一由 toTrash 决定：移入隔离区只占用空间，永久删除才释放空间。
+// 旧历史记录缺少 toTrash 时保持中性，不把无法确认的模式说成永久删除。
+function describeCleanOutcome(item) {
+  const n = Number(item && item.deleted) || 0
+  const size = fmtSize(item && item.bytes)
+  const manual = item && item.kind === 'manual'
+  if (item && item.toTrash === true) return `移入隔离区 ${n} 个 · 占用 ${size}`
+  if (item && item.toTrash === false) {
+    return manual ? `已永久删除 ${n} 个 · 释放 ${size}` : `已删除 ${n} 个 · 释放 ${size}`
+  }
+  return `处理 ${n} 个 · 涉及空间 ${size}`
+}
+
 function ResultCard({ ctrl }) {
   const summary = ctrl.summary
   const reasonItems = summary ? reasonEntries(summary.reasons) : []
@@ -363,9 +376,8 @@ function ResultCard({ ctrl }) {
       h('div', { className: 'aac-result-meta' },
         h(Icon, { name: 'clock' }),
         h('span', null, fmtWhen(summary.at) || '—')),
-      h('div', { className: 'aac-result-grid' },
-        h(StatBlock, { label: '删除', value: String(Number(summary.deleted) || 0), unit: '个' }),
-        h(StatBlock, { label: '涉及空间', value: fmtSize(summary.bytes) }),
+      h('p', { className: 'aac-result-outcome' }, describeCleanOutcome(summary)),
+      h('div', { className: 'aac-result-grid aac-result-grid--single' },
         h(StatBlock, { label: '宽限期内', value: String(Number(summary.inGrace) || 0), unit: '个' })),
       summary.inGrace > 0 ? h('p', { className: 'aac-hint' },
         `宽限期内 ${summary.inGrace} 个${summary.nextDueAt ? ` · 最早 ${fmtWhen(summary.nextDueAt)} 到期` : ''}（宽限期是安全机制，立即清理不会绕过）`) : null,
@@ -414,7 +426,7 @@ function HistoryCard({ ctrl }) {
     historyData && historyData.length > 0 ? h('div', { className: 'aac-list' },
       ...historyData.slice(-5).reverse().map((item, i) => h('div', {
         className: 'aac-list-row', key: String(item.at) + '-' + i,
-      }, `${fmtWhen(item.at) || '—'} · 删 ${Number(item.deleted) || 0} 个 · ${fmtSize(item.bytes)}${item.idle ? `（闲置 ${item.idle}）` : ''}`))) : null)
+      }, `${fmtWhen(item.at) || '—'} · ${describeCleanOutcome(item)}${item.idle ? `（闲置 ${item.idle}）` : ''}`))) : null)
 }
 
 function ManualCleanupCard({ ctrl }) {

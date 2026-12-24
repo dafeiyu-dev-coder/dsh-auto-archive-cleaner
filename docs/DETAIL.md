@@ -6,6 +6,7 @@
 
 ## 更新记录
 
+- **2.18.4**：数据安全与一致性大修。运行锁换成操作系统独占端点（锁随进程退出/崩溃自动释放），不再依赖易受时钟/回收竞态影响的心跳租约；旧版普通 `run.lock` 若被活 PID 占用继续阻断，只有体检确认死锁后才会移除。自动清理、手动删除、恢复、过期隔离区清理和清空隔离区在每个破坏性步骤前后复核锁归属（lease fence），失锁立即停止后续操作并如实返回 `aborted` / `leaseLost` / `partial`，保留已完成项、待补清与部分状态。扫描读错、会话身份歧义、已有注册表快照却无法读取时失败关闭，避免把扫描失败当成会话消失；恢复与移入隔离区加强跨卷竞态与回滚保护。定时清理按执行窗口计算下一次运行时间，不再因固定 interval 相位永久错过窗口；非法窗口失败关闭，手动操作不受影响。HTTP 对已知 action 严格匹配路径与方法、未知路径 404，Webhook 测试读取并取消响应体，配置报错只含安全字段。发布脚本强制 `main` 且干净工作树、改动前真实跑全部门禁、只提交 `package.json`，推送并核验远端 SHA 后才从提交快照打包发布，校验 tgz 精确成员、拒绝敏感/忽略/属性偏差文件，registry 拒绝重复或倒退版本；GitHub workflows 动作固定 SHA、最小权限并避免与本地发布重复。设置面板按服务端确认 ID 精确对账勾选，失败/忙碌/部分失败/零删除/扫描失败都有准确文案并保留数据；页面刷新不丢隐藏勾选，也不覆盖未保存表单。测试扩充到完整单测、24 项端到端、客户端同步与发布安全回归。
 - **1.14.4**：全面加固。运行锁升级为目录锁 v2：持有者心跳租约（15 秒续期，120 秒过期）、存活 token 登记、确认死亡后经守卫目录串行回收，清理守卫忙时体检不虚报已移除；调度器按执行窗口相位计算下次运行并支持定时器重排，非法窗口不调度而手动清理仍可用，窗口外日志会说明下次运行时间。扫描不可读或归一化碰撞时自动清理、手动删除和体检全部失败关闭；会话 id 用无损编码单射还原，清理/隔离区/状态不再用模糊归一化键合并不同会话；隔离区跨卷恢复在目标竞态出现时不删除别的进程新建的目录，旧条目从日志 header 还原。HTTP 路由只接受规范挂载点下的精确 action，未知路径 404；Webhook 响应会被读取并取消，避免连接泄漏。面板只按实际删除的 id 精确移除勾选，请求期间禁用候选，失败保留选择，0 删除时提示准确。发布前校验干净工作树、只暂存 `package.json`，发布工作流仅标签触发并跑完整测试。
 - **1.14.3**：自动归档、清理、手动删除和恢复所需的注册表变更改为经宿主 `workspaceRegistry` 服务提交（诊断和状态读取仍看保存的 `workspace.json` 快照），不再直接写 `workspace.json`，也移除了危险的文件直写回退；手动清理保护当前所有打开的 live 会话，状态写入失败会以 `partial` 返回。恢复先挂回工作区再取消归档；若取消归档失败且本次新增成员无法撤回（`detachSession` 抛错或宿主没有该方法），保留会话目录在原位置并返回 `rolledBack:false`、`compensated:false`、`preservedAt`，避免注册表指向不存在的目录；无需补偿或补偿成功时照常撤销恢复。`autoArchiveDays`、`trashDays`、`protectActiveMinutes` 只接受整数；手写 YAML 的非法半开执行窗口失败关闭，只禁止定时清理，「立即清理」不受窗口限制仍可用。`/candidates` 只返回当前排序的前 100 条并新增 `total` 总数。发布脚本补上 git/发布失败处理与临时目录清理，CI 跑完整单测、端到端和前端产物检查。
 - **1.14.2**：修复设置面板数字框 `+/−` 步进清空其它字段、受控小数输入被抹掉、普通刷新丢弃隐藏勾选、保存成功但 `/state` 尚未刷新时确认提示仍按旧配置的问题；设置面板的 Webhook 4xx/5xx 现在显示失败。HTTP 接口对全部 POST 统一校验 JSON 与 1 MB 上限，`Content-Type` 改为大小写不敏感的精确媒体类型匹配。隔离区移入/恢复的跨卷失败回滚不再删除唯一完整副本；缺失清单的新格式隔离条目标为元数据损坏；体检修复空工作区前即时复查并以非递归方式删除。运行锁回收竞态本轮未更换协议，已在 README 已知边界说明。
@@ -43,7 +44,7 @@ DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日�
 
 ### 代码结构（1.13.0 起）
 
-- 后端入口是 `index.js` → `lib/plugin.js`（组合根：归一化配置、装配模块、注册设置 API 与定时器）。具体实现拆在 `lib/` 下：`paths.js` 数据目录探测、`store.js` 状态文件读写与 `workspaceRegistry` 服务适配、`sessions.js` 会话扫描/目录大小/投影缓存、`session-id.js` 会话路径段无损编解码、`schedule.js` 执行窗口与下一次运行时间计算、`protection.js` 白名单编译与过滤、`lock.js` 目录租约运行锁、`cleanup.js` 自动清理、`manual.js` 手动删除、`doctor.js` 体检修复、`trash.js` 隔离区、`candidates.js` 候选排序纯函数、`http.js` 设置面板 API、`config.js` 保存配置校验、`util.js` 通用小工具。
+- 后端入口是 `index.js` → `lib/plugin.js`（组合根：归一化配置、装配模块、注册设置 API 与定时器）。具体实现拆在 `lib/` 下：`paths.js` 数据目录探测、`store.js` 状态文件读写与 `workspaceRegistry` 服务适配、`sessions.js` 会话扫描/目录大小/投影缓存、`session-id.js` 会话路径段无损编解码、`schedule.js` 执行窗口与下一次运行时间计算、`protection.js` 白名单编译与过滤、`lock.js` 操作系统独占端点运行锁、`cleanup.js` 自动清理、`manual.js` 手动删除、`doctor.js` 体检修复、`trash.js` 隔离区、`candidates.js` 候选排序纯函数、`http.js` 设置面板 API、`config.js` 保存配置校验、`util.js` 通用小工具。
 - 前端源码在 `client-src/`（主题 `theme.js`、基础组件 `ui-kit.js`、表单模型 `form-model.js`、API `api.js`、控制器 `controller.js`、视图 `views.js`、格式化 `format.js`、入口 `entry.js`），由零依赖脚本 `scripts/build-client.cjs` 拼装为单一 `client.js`，加载方式与宿主注册协议不变。改完前端源码运行 `npm run build:client`，用 `npm run check:client` 检查产物是否同步。
 - 测试：`npm test` 运行后端单测、安全回归、HTTP、锁与调度、面板状态和发布脚本测试，`npm run test:e2e` 在临时数据目录中跑端到端 API 检查；CI 在 Node 22 上依次运行这两项以及 `npm run check:client`。
 
@@ -102,7 +103,7 @@ protect:
 - **手动删除部分失败**：目录已删除或移走但注册表/状态没写成功时，清掉相关 `seen`/`retry`/`restored` 并记入 `pendingCleanup`，返回 `ok:false, partial:true, warnings:[...]`（HTTP 200，表示请求已处理），界面明确提示「文件已处理，但注册表稍后重试」；状态写失败也走 `partial`，成功时同样清理 `seen`/`retry`/`restored`
 - **白名单不绕过安全底账**：容量补选时，受保护、孤儿、恢复保护期、退避中、打开的 live 会话和最近写入的候选只记原因，不占释放额度
 - **投影缓存**：按会话真实目录名清理；只有目录已不在时才回退尝试裸 UUID/`session-` 两种命名，避免误删另一个会话的缓存；工作区白名单在自动归档阶段和归档清理阶段都会应用
-- **注册表写入**：读取仍使用已保存的 `workspace.json` 快照；所有注册表变更经宿主 `workspaceRegistry` 服务完成，不再直接写 `workspace.json` 或临时文件改名，也没有服务失败后的直写回退；跨进程由 `run.lock` 目录锁 v2 保护：`owner.json` 记录持有者 PID、随机 token、获取/心跳时间，持有者每 15 秒续期，120 秒无心跳才视为租约过期；本进程仍登记持有的 token 不会被自己回收，同 PID 但不在登记表里的旧 token 按死亡处理。回收在 `run.lock.reap` 守卫内串行化并复核死锁条件，绝不移动活锁，释放只删自己的 token。`doctorScan`/`doctorFix` 使用同一判定，回收守卫忙时不会虚报已移除锁
+- **注册表写入与运行锁**：读取仍使用已保存的 `workspace.json` 快照；所有注册表变更经宿主 `workspaceRegistry` 服务完成，不再直接写 `workspace.json` 或临时文件改名，也没有服务失败后的直写回退。跨进程操作由锁 v3 的操作系统独占端点保护（Windows 命名管道，Unix 域套接字），端点路径由数据目录规范路径哈希得到，同一目录不同写法共享一把锁，进程退出/崩溃后由系统释放；取得锁后以每步 `assertHeld` 复核端点仍由本次持有，失锁抛 `LOCK_LOST` 并停止后续破坏性操作。旧版普通 `run.lock` 不参与新锁竞争：若其中活 PID 仍存在会阻断并返回 409，确认死亡或未知锁超过宽限期才由体检 `removeLegacyLock` 清除，清理不会按时间抢占活进程。释放幂等，持有者不会删除他人的锁；`doctorScan`/`doctorFix` 使用同一判定
 - **删除前双保险**：会话目录 `protectActiveMinutes` 分钟内有写入，或属于宿主报告的任意一个当前打开的 live 会话，一律跳过
 - **不跟随符号链接**：清空或按名清理隔离区不通过链接删到隔离区外；`names` 只接受隔离区直属短条目名，不能包含 `/`、`\` 或路径穿越
 - **事务性移入**：移入隔离区先写 sidecar 清单再改名会话目录；同盘用原子改名，跨盘复制后再删源，失败清理半成品和清单并保留源会话
@@ -114,12 +115,12 @@ protect:
 以下接口注册在 `/auto-archive-cleaner` 前缀下，路径形如 `/auto-archive-cleaner/api/<action>`，沿用宿主鉴权。POST 请求要求 `Content-Type` 分号前的媒体类型为 `application/json`（大小写不敏感，可带 `; charset=utf-8`）；否则返回 415。所有 POST 路由在产生任何副作用之前统一读取请求体：JSON 解析失败返回 400，超过 1 MB 返回 413，空请求体视为 `{}`；接口要求对象的（如 `/config`）传入数组、`null` 等非对象返回 400。`/notify-test` 在 Webhook 网络错误或返回非 2xx 时返回 502（带 `status`/已配置地址外的错误说明），仅 2xx 返回 200。清理/删除/恢复/清空接口共享 `run.lock`，锁被占用时返回 409。
 
 - `GET /auto-archive-cleaner/api/state`：返回 `{ ok, config, home, lastSummary, configErrors }`。`config` 包含 `restoreProtectHours`、`protect.titles` 等生效配置；`configErrors` 列出手写保护正则错误和非法执行窗口（如半开窗口）。保护正则无效时清理（含「立即清理」和预览）失败关闭，直到修正配置；半开窗口只禁止定时清理。两种情况下「删除所选」仍可用。
-- `POST /auto-archive-cleaner/api/run`、`POST /auto-archive-cleaner/api/preview`：`/preview` 使用已保存配置且零持久副作用，`/run` 实际执行并忽略 `dryRun` 与执行窗口。响应含 `ok, logs, dryRun, deleted, bytes, planned, details, reasons, inGrace, nextDueAt`。`planned` 是 `{ count, bytes, toTrash }` 对象，不再是数字；预览的 `deleted`/`bytes` 为 0，`details` 只把计划批次标成 `delete`，其余为 `skip`/`defer`。保护正则无效时二者都会返回失败关闭（`blocked`），不会执行清理；半开窗口不影响这两个接口。
+- `POST /auto-archive-cleaner/api/run`、`POST /auto-archive-cleaner/api/preview`：`/preview` 使用已保存配置且零持久副作用，`/run` 实际执行并忽略 `dryRun` 与执行窗口。响应含 `ok, logs, dryRun, deleted, bytes, planned, details, reasons, inGrace, nextDueAt`；实际清理还带 `deletedIds, deletedBytes, toTrash, partial, leaseLost, aborted, warnings, scanErrors` 等如实状态字段（旧字段保持兼容）。`planned` 是 `{ count, bytes, toTrash }` 对象，不再是数字；预览的 `deleted`/`bytes` 为 0，`details` 只把计划批次标成 `delete`，其余为 `skip`/`defer`。保护正则无效、配置/扫描失败时返回失败关闭（`ok:false, blocked:true`）和原因，不会执行清理；失锁中止返回 `aborted`，已删项与待补清仍保留；半开窗口不影响这两个接口。
 - `POST /auto-archive-cleaner/api/config`：只接受已知配置键及正确类型，`protect` 结构为 `{ ids, titles, workspaces }`（`titles` 可省略）；按显式白名单校验并只合并已知键，拒绝未知字段（包括 `__proto__`）、存储/路径字段、数组、`null`、错误类型、非整数（`autoArchiveDays`、`trashDays`、`protectActiveMinutes`）、无效正则和非法执行窗口，校验失败时不调用配置保存。成功返回 `{ ok: true }`；失败返回 400 和 `{ ok: false, error, errors }`。
-- `POST /auto-archive-cleaner/api/delete`：请求体 `{ ids: [会话id...] }`，返回 `ok, partial, deleted, bytes, skipped, skippedCurrent, orphan, failed, ghostsRemoved, cached, registry, pendingCleanup, logs, warnings, error?`。保护当前所有打开的 live 会话；部分成功（文件已处理但注册表/状态没写成功）仍为 HTTP 200，响应可为 `ok:false, partial:true, warnings:[...]`，不回滚为“完全成功”。
+- `POST /auto-archive-cleaner/api/delete`：请求体 `{ ids: [会话id...] }`，返回 `ok, partial, deleted, bytes, deletedIds, skipped, skippedCurrent, orphan, failed, ghostsRemoved, ghostIdsRemoved, ghostIdsPending, cached, registry, pendingCleanup, logs, warnings, aborted, error?`。保护当前所有打开的 live 会话；部分成功（文件已处理但注册表/状态没写成功）仍为 HTTP 200，响应可为 `ok:false, partial:true, warnings:[...]`，不回滚为“完全成功”；失锁时 `aborted:true` 且已删项进入 `pendingCleanup`。只有实际移除的注册表幽灵引用才计入 `ghostsRemoved`。
 - `POST /auto-archive-cleaner/api/restore`：请求体 `{ name: "<隔离区条目名>" }`。经 `workspaceRegistry` 注册表挂回成功后才返回 `ok:true, reattached:true`（以及 `dest, id, legacy, warning?`）；失败返回 `ok:false, error`，不会直接改 `workspace.json`。除补偿失败外，失败时会尝试把会话目录退回隔离区，`rolledBack` 指示是否成功（回滚本身也可能失败）。若 `unarchiveSession` 失败且新增的工作区成员未能撤回（`detachSession` 抛错或宿主无该方法），不执行回滚：目录保留在原会话位置，响应带 `rolledBack:false, compensated:false, preservedAt:<原位置>`，并带 `unavailable`（注册表是否不可用）与 `error`。
 - `GET /auto-archive-cleaner/api/trash`：返回 `{ ok, items, totalItems, legacy, totalBytes }`。条目含 `name, id, workspace, ageDays, at, size, legacy, valid`，其中 `at` 是移入时间（毫秒时间戳，缺失时取目录 mtime）；损坏/无法识别的条目标为 `valid:false` 并带 `reason`，`id`/`workspace` 用占位文本。
-- `POST /auto-archive-cleaner/api/trash-purge`：请求体二选一：`{ "all": true }` 清空隔离区全部直属内容；`{ "names": ["<直属短条目名>", ...] }` 按名清理枚举到的直属目录（只接受不含路径分隔符的名称，单次最多 5000 个）。返回 `{ ok, removed, bytes, failed: [{ name, error }], logs, error? }`；全部成功返回 HTTP 200，参数错误返回 400；删除过程中部分失败返回 HTTP 500、`ok:false`，但仍返回已删除的 `removed`/`bytes` 和失败列表；占用锁返回 409。永久删除不进系统回收站，不受 `trashDays` 限制，不可恢复；`all:true` 还会清掉旧格式、损坏残留、孤儿清单和临时文件，不跟随符号链接，也不碰 `sessions/`、`workspace.json`、投影缓存或 state。
+- `POST /auto-archive-cleaner/api/trash-purge`：请求体二选一：`{ "all": true }` 清空隔离区全部直属内容；`{ "names": ["<直属短条目名>", ...] }` 按名清理枚举到的直属目录（只接受不含路径分隔符的名称，单次最多 5000 个）。返回 `{ ok, removed, bytes, failed: [{ name, error }], aborted?, abortedReason?, logs, error? }`；全部成功返回 HTTP 200，参数错误返回 400；删除过程中部分失败返回 HTTP 500、`ok:false`，但仍返回已删除的 `removed`/`bytes` 和失败列表；占用锁返回 409；执行中失锁立即停止后续条目并返回 `aborted:true`，已删除数量照常保留。永久删除不进系统回收站，不受 `trashDays` 限制，不可恢复；`all:true` 还会清掉旧格式、损坏残留、孤儿清单和临时文件，不跟随符号链接，也不碰 `sessions/`、`workspace.json`、投影缓存或 state。
 - `GET /auto-archive-cleaner/api/stats`：返回 `sessions, archived, totalBytes, oldest, newest, freeBytes, trashItems, trashBytes, invalidTrashItems`；`trashItems` 统计隔离区真实目录条目（含旧格式和损坏项），`invalidTrashItems` 统计其中不可恢复的数量。
 - 其它面板接口：`GET /history`、`GET /candidates`（可选 `?sort=age-desc|size-desc|size-asc`，默认 `age-desc`；对全部候选排序后只返回当前排序的前 100 条，响应带 `sort` 和全量总数 `total`）、`GET /doctor`、`POST /fix`、`POST /notify-test`。
 
@@ -145,7 +146,8 @@ dsh plugin --profile <profile> add dsh-auto-archive-cleaner
 - 保存配置返回 400：看响应里的 `error`/`errors`，常见原因是未知字段、半开窗口、非整数（如 `autoArchiveDays`/`trashDays`/`protectActiveMinutes` 带小数）、字符串数字或无效的 `ids`/`titles` 正则
 - 请求返回 413/415：分别检查请求体是否超过 1 MB、`Content-Type` 是否为 `application/json`
 - 隔离区条目无法恢复：损坏清单或无法识别的条目会显示原因；它们不能恢复，只能永久删除或清空隔离区
-- 清理/删除返回 409：另一个进程或本轮清理仍持有 `run.lock`；只要锁里的 PID 仍存活就不会按时间抢占，等它结束再试
+- 清理/删除返回 409：另一个进程或本轮清理仍持有运行锁，或旧版 `run.lock` 的 PID 仍存活；新锁随持有进程退出/崩溃由系统释放，旧锁确认死亡可由体检清理，等占用结束后重试
+- 扫描报错、返回 `blocked` / `scanErrors`：说明目录不完整、会话身份有歧义或注册表快照不可读；先修复文件权限/文件损坏再重试，不要手工删目录或改写注册表
 - 面板读不到配置：确认插件版本 ≥ 1.10.5（总开关关闭时接口仍在线）；读取失败时面板会显示错误与重试，不会显示成空隔离区
 
 ## 更新记录

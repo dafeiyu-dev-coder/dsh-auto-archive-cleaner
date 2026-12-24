@@ -441,17 +441,46 @@ async function main() {
   })
 
   // ---------- 16. 锁 ----------
-  await check('运行锁被占用时 /run 返回 409', async () => {
+  await check('运行锁 v3 被实例占用时 /run 返回 409，释放后可执行', async () => {
     const home10 = makeHome()
     writeRegistry(home10, [])
-    fs.mkdirSync(path.join(home10, 'auto-archive-cleaner'), { recursive: true })
-    const lockFile = path.join(home10, 'auto-archive-cleaner', 'run.lock')
-    fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now() }))
-    const host14 = await startHost(home10, {})
-    const r = await host14.call('POST', 'run', {})
-    assert(r.status === 409, `应 409，实际 ${r.status}`)
-    fs.rmSync(home10, { recursive: true, force: true })
-    return '409 生效'
+    const lockModule = await import(pathToFileURL(path.resolve(__dirname, '..', 'lib', 'lock.js')).href)
+    const paths = { stateFile: path.join(home10, 'auto-archive-cleaner', 'state.json') }
+    const lease = await lockModule.acquireLock(paths)
+    assert(lease, '测试实例应拿到 OS 独占锁')
+    try {
+      const host14 = await startHost(home10, {})
+      const blocked = await host14.call('POST', 'run', {})
+      assert(blocked.status === 409 && blocked.payload.ok === false, `占用中应 409，实际 ${blocked.status}`)
+      assert(!fs.existsSync(lockModule.lockFilePath(paths)), 'v3 不应创建可回收的 run.lock 文件')
+      await lease.release()
+      const allowed = await host14.call('POST', 'run', {})
+      assert(allowed.status === 200 && allowed.payload.ok === true, `释放锁后应 200，实际 ${allowed.status}`)
+      assert(!fs.existsSync(lockModule.lockFilePath(paths)), '正常执行后仍不应遗留旧锁文件')
+    } finally {
+      await lease.release()
+      fs.rmSync(home10, { recursive: true, force: true })
+    }
+    return '409 生效，释放后 200'
+  })
+
+  await check('扫描失败关闭：/candidates 与 /stats 返回降级错误，不把残缺结果当成功', async () => {
+    const homeBad = makeHome()
+    try {
+      // 让会话根目录成为普通文件：readdir 返回 ENOTDIR，模拟真实 I/O 读取失败。
+      fs.writeFileSync(path.join(homeBad, 'sessions'), 'not a directory')
+      const hostBad = await startHost(homeBad, {})
+      for (const action of ['candidates', 'stats']) {
+        const r = await hostBad.call('GET', action)
+        assert(r.status === 200, `${action} 应 HTTP 200 降级信封，实际 ${r.status}`)
+        assert(r.payload.ok === false && r.payload.blocked === true, `${action} 应 ok:false blocked:true`)
+        assert(r.payload.complete === false && Array.isArray(r.payload.scanErrors) && r.payload.scanErrors.length > 0, `${action} 应带 scanErrors`)
+        assert(r.payload.items === undefined && r.payload.sessions === undefined, `${action} 降级时不应带看似可信的空数据`)
+      }
+    } finally {
+      fs.rmSync(homeBad, { recursive: true, force: true })
+    }
+    return '候选/概况均降级失败关闭'
   })
 
   // ---------- 17. 1.11.6 回归 ----------

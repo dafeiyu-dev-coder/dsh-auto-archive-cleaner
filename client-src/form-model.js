@@ -181,6 +181,10 @@ function validateForm(form) {
   } else if (hook) {
     if (/\s/.test(hook)) {
       errors.push('Webhook 不能包含空白字符')
+    } else if (!/^https?:\/\//i.test(hook)) {
+      // new URL('http:example.com') 会把缺斜杠的写法归一成合法 URL，但插件的
+      // 通知器只识别字面量 http:// 或 https:// 前缀；必须在前端就拒绝这种保存后必然无效的值。
+      errors.push('Webhook 只支持 http:// 或 https:// 地址')
     } else {
       try {
         const parsed = new URL(hook)

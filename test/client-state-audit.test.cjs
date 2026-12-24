@@ -77,9 +77,11 @@ function createHarness(options = {}) {
     },
     candidates: options.candidates || ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => makeCandidate(id)),
     candidateResponse: null, // when set: object, or function(url) returning object
+    statsResponse: null,
     stateFail: false,
     posts: [],
     postHandler: null,
+    gets: [],
   };
   const sandbox = {
     URL, console, React: hooks.React,
@@ -106,6 +108,7 @@ function createHarness(options = {}) {
     delay: async () => {},
     setTimeout: (fn) => { fn(); return 1; }, clearTimeout: () => {},
     getJson: async (url) => {
+      world.gets.push(url);
       if (url === '/state') {
         if (world.stateFail) throw new Error('state unavailable');
         return { config: { ...world.config }, home: 'C:/fake-home', lastSummary: null, configErrors: [] };
@@ -120,7 +123,7 @@ function createHarness(options = {}) {
         };
       }
       if (url === '/trash') return { items: [], totalItems: 0, totalBytes: 0 };
-      if (url === '/stats') return {};
+      if (url === '/stats') return world.statsResponse || {};
       if (url === '/history') return { history: [] };
       throw new Error('unexpected GET ' + url);
     },
@@ -554,4 +557,286 @@ test('候选复选框随 anyBusy 禁用；隐藏已选提示按当前实际显�
   const expanded = nodeText(ManualCleanupCard({ ctrl: base({ picked, selectedIds, showAllCands: true }) }));
   assert.match(expanded, /已选 3 个，其中 1 个当前未显示（已选但不在当前显示列表）/);
   assert.doesNotMatch(expanded, /不在当前排序的前 100 条内/);
+});
+
+test('清理 HTTP 200 + ok:false + partial:true 时如实展示部分完成、原因与明细，并仅清理已删除勾选', async () => {
+  const h = createHarness();
+  let ctrl = await h.mount();
+  ctrl = await h.select(ctrl, ['a', 'b', 'c']);
+  h.world.postHandler = (url) => {
+    if (url !== '/run') throw new Error('unexpected POST ' + url);
+    return { httpOk: true, status: 200, data: {
+      ok: false, partial: true, blocked: false, error: '文件已处理但状态保存失败',
+      deleted: 2, bytes: 2048, deletedIds: ['a', 'b'], inGrace: 1,
+      scanErrors: ['C:/sessions: EACCES'],
+      warnings: ['状态文件写入失败', '待补清注册表 1 个'],
+      logs: ['清理 2 个会话', '状态文件写入失败'],
+      reasons: { active: 1 },
+      details: [
+        { id: 'a', action: 'delete', workspace: 'w1', size: 1024, reason: '闲置' },
+        { id: 'b', action: 'delete', workspace: 'w2', size: 1024, reason: '容量' },
+      ],
+    } };
+  };
+  h.world.gets.length = 0;
+  await ctrl.doClean('run');
+  ctrl = h.render();
+  const text = ctrl.status.text;
+  assert.equal(ctrl.status.tone, 'warn', 'deleted>0 的部分完成应是 warning，而不是失败');
+  assert.match(text, /清理部分完成/);
+  assert.match(text, /已移入隔离区/);
+  assert.match(text, /文件已处理但状态保存失败/);
+  assert.match(text, /扫描错误：C:\/sessions: EACCES/);
+  assert.match(text, /警告：状态文件写入失败/);
+  assert.doesNotMatch(text, /请求失败（HTTP 200）|清理失败|没有删除会话/);
+  assert.deepEqual(plain(ctrl.picked), { c: true });
+  assert.deepEqual(plain(ctrl.logs), ['清理 2 个会话', '状态文件写入失败']);
+  assert.equal(ctrl.details.length, 2);
+  assert.deepEqual(plain(ctrl.reasons), { active: 1 });
+  assert.equal(ctrl.resultMeta.preview, false);
+  assert.ok(h.world.gets.includes('/state'), '业务部分完成后必须刷新摘要');
+  assert.ok(h.world.gets.some((url) => url.startsWith('/candidates?sort=')), '业务部分完成后必须刷新候选');
+});
+
+test('清理被安全阻止（HTTP 200 ok:false blocked:true）展示原因和扫描错误，不误报请求失败且保留勾选', async () => {
+  const h = createHarness();
+  let ctrl = await h.mount();
+  ctrl = await h.select(ctrl, ['a', 'b', 'c']);
+  h.world.postHandler = (url) => {
+    if (url !== '/run') throw new Error('unexpected POST ' + url);
+    return { httpOk: true, status: 200, data: {
+      ok: false, blocked: true, partial: false, complete: false, deleted: 0, bytes: 0,
+      error: '会话目录扫描不完整，读取失败', note: '等待目录恢复',
+      scanErrors: ['C:/sessions/root: EACCES', { path: 'C:/sessions/b', error: 'EBUSY' }, { path: 'C:/sessions/c', message: '超时' }, '第四项'],
+      warnings: ['保留上一份快照'], logs: ['扫描中止'], reasons: { active: 1 }, details: [], inGrace: 0,
+    } };
+  };
+  h.world.gets.length = 0;
+  await ctrl.doClean('run');
+  ctrl = h.render();
+  const text = ctrl.status.text;
+  assert.equal(ctrl.status.tone, 'error');
+  assert.match(text, /清理已阻止/);
+  assert.match(text, /会话目录扫描不完整，读取失败/);
+  assert.match(text, /等待目录恢复/);
+  assert.match(text, /扫描错误：C:\/sessions\/root: EACCES；C:\/sessions\/b：EBUSY；C:\/sessions\/c：超时；等 4 项/);
+  assert.match(text, /保留上一份快照/);
+  assert.doesNotMatch(text, /请求失败（HTTP 200）|清理失败|没有满足清理条件/);
+  assert.deepEqual(plain(ctrl.picked), { a: true, b: true, c: true });
+  assert.deepEqual(plain(ctrl.logs), ['扫描中止']);
+  assert.equal(ctrl.details.length, 0);
+  assert.deepEqual(plain(ctrl.reasons), { active: 1 });
+  assert.ok(h.world.gets.includes('/state'));
+});
+
+test('预览被阻止时显示原因与扫描摘要，不把阻止说成“没有计划”或网络失败', async () => {
+  const h = createHarness();
+  let ctrl = await h.mount();
+  h.world.postHandler = (url) => {
+    if (url !== '/preview') throw new Error('unexpected POST ' + url);
+    return { httpOk: true, status: 200, data: {
+      ok: false, blocked: true, complete: false, scanErrors: ['EACCES: C:/sessions'], error: '会话列表读取失败，已阻止预览',
+      warnings: ['快照未更新'], logs: ['已中止'], details: [], reasons: {}, inGrace: 0,
+    } };
+  };
+  await ctrl.doClean('preview');
+  ctrl = h.render();
+  const text = ctrl.status.text;
+  assert.equal(ctrl.status.tone, 'error');
+  assert.match(text, /预览已阻止/);
+  assert.match(text, /会话列表读取失败，已阻止预览/);
+  assert.match(text, /扫描错误：EACCES: C:\/sessions/);
+  assert.match(text, /快照未更新/);
+  assert.doesNotMatch(text, /请求失败|没有计划清理|本轮没有删除/);
+  assert.deepEqual(plain(ctrl.logs), ['已中止']);
+  assert.equal(ctrl.resultMeta.preview, true);
+  assert.equal(ctrl.resultMeta.trashDays, 7);
+});
+
+test('清理 HTTP 200 + ok:false 但 deleted=0 且有警告时展示错误/警告/日志，不冒称请求失败', async () => {
+  const h = createHarness();
+  let ctrl = await h.mount();
+  h.world.postHandler = (url) => {
+    if (url !== '/run') throw new Error('unexpected POST ' + url);
+    return { httpOk: true, status: 200, data: {
+      ok: false, partial: false, blocked: false, deleted: 0, bytes: 0,
+      error: '自动归档阶段有警告', warnings: ['自动归档失败 1 个', '无法写入待补清'], logs: [], reasons: {}, details: [], inGrace: 0,
+    } };
+  };
+  h.world.gets.length = 0;
+  await ctrl.doClean('run');
+  ctrl = h.render();
+  const text = ctrl.status.text;
+  assert.equal(ctrl.status.tone, 'error');
+  assert.match(text, /本次没有删除会话/);
+  assert.match(text, /自动归档阶段有警告/);
+  assert.match(text, /警告：自动归档失败 1 个；无法写入待补清/);
+  assert.doesNotMatch(text, /请求失败（HTTP 200）|清理失败/);
+  assert.ok(h.world.gets.includes('/state'));
+});
+
+test('清理纯 HTTP 失败保留上一轮日志/明细/原因/结果元数据与勾选，也不触发刷新', async () => {
+  const h = createHarness();
+  let ctrl = await h.mount();
+  ctrl = await h.select(ctrl, ['a']);
+  h.world.postHandler = (url) => {
+    if (url !== '/preview') throw new Error('unexpected POST ' + url);
+    return { httpOk: true, status: 200, data: {
+      ok: true, deleted: 0, bytes: 0, inGrace: 3, reasons: { active: 2 }, warnings: [],
+      logs: ['旧日志'], details: [{ id: 'old', action: 'defer', reason: '旧明细' }],
+    } };
+  };
+  await ctrl.doClean('preview');
+  ctrl = h.render();
+  assert.equal(ctrl.resultMeta.preview, true);
+  h.world.postHandler = (url) => {
+    if (url !== '/run') throw new Error('unexpected POST ' + url);
+    return { httpOk: false, status: 503, data: { ok: false, error: '服务暂不可用' } };
+  };
+  h.world.gets.length = 0;
+  await ctrl.doClean('run');
+  ctrl = h.render();
+  assert.equal(ctrl.status.tone, 'error');
+  assert.match(ctrl.status.text, /清理失败：服务暂不可用/);
+  assert.deepEqual(plain(ctrl.logs), ['旧日志']);
+  assert.equal(ctrl.details.length, 1);
+  assert.equal(ctrl.details[0].id, 'old');
+  assert.deepEqual(plain(ctrl.reasons), { active: 2 });
+  assert.equal(ctrl.resultMeta.preview, true);
+  assert.equal(ctrl.resultMeta.trashDays, 7);
+  assert.deepEqual(plain(ctrl.picked), { a: true });
+  assert.equal(h.world.gets.length, 0, '纯失败不应刷新并冲掉旧结果');
+});
+
+test('候选业务失败保留旧列表/总数/勾选/排序，展示 error 与 scanErrors 摘要；成功后恢复', async () => {
+  const h = createHarness();
+  let ctrl = await h.mount();
+  ctrl = await h.select(ctrl, ['a', 'c']);
+  ctrl.changeCandSort('size-desc');
+  await h.flush();
+  ctrl = h.render();
+  assert.equal(ctrl.candSort, 'size-desc');
+  const oldData = plain(ctrl.cands.data);
+  const oldTotal = ctrl.cands.total;
+
+  h.world.candidateResponse = {
+    ok: false, blocked: true, complete: false, items: undefined,
+    error: '会话目录扫描不完整，读取失败，已保留现有列表',
+    scanErrors: ['C:/a: EACCES', { path: 'C:/b', error: 'EBUSY' }, { path: 'C:/c', message: '超时' }, '第四项', '第五项'],
+  };
+  await ctrl.loadCands('size-asc', true);
+  ctrl = h.render();
+  assert.deepEqual(plain(ctrl.cands.data), oldData);
+  assert.equal(ctrl.cands.total, oldTotal);
+  assert.equal(ctrl.candSort, 'size-desc', '失败请求不能切换排序高亮');
+  assert.deepEqual(plain(ctrl.picked), { a: true, c: true });
+  assert.equal(ctrl.cands.loading, false);
+  assert.match(ctrl.cands.error, /会话目录扫描不完整，读取失败，已保留现有列表/);
+  assert.match(ctrl.cands.error, /扫描错误：C:\/a: EACCES；C:\/b：EBUSY；C:\/c：超时；等 5 项/);
+  assert.equal(ctrl.cands.scanErrors.length, 5);
+
+  h.world.candidateResponse = { ok: true, items: [makeCandidate('a')], total: 1, allIds: ['a'] };
+  await ctrl.loadCands('size-asc', true);
+  ctrl = h.render();
+  assert.equal(ctrl.cands.error, '');
+  assert.deepEqual(plain(ctrl.cands.scanErrors), []);
+  assert.deepEqual(plain(ctrl.cands.data).map((item) => item.id), ['a']);
+  assert.equal(ctrl.cands.total, 1);
+  assert.equal(ctrl.candSort, 'size-asc');
+  assert.deepEqual(plain(ctrl.picked), { a: true });
+});
+
+test('概况业务失败保留旧统计并显示 error 与 scanErrors 摘要；成功后替换并清空诊断', async () => {
+  const h = createHarness();
+  let ctrl = await h.mount();
+  h.world.statsResponse = { ok: true, sessions: 2, archived: 1, totalBytes: 100, trashItems: 0, trashBytes: 0 };
+  await ctrl.loadStats();
+  ctrl = h.render();
+  assert.equal(ctrl.stats.data.sessions, 2);
+
+  h.world.statsResponse = {
+    ok: false, blocked: true, complete: false,
+    error: '会话目录扫描不完整，读取失败',
+    scanErrors: ['C:/sessions: EACCES', { path: 'C:/sessions/two', error: 'EBUSY' }, '第三项', '第四项'],
+  };
+  await ctrl.loadStats();
+  ctrl = h.render();
+  assert.equal(ctrl.stats.loading, false);
+  assert.equal(ctrl.stats.data.sessions, 2, '业务失败不得用缺失数据覆盖或清空旧统计');
+  assert.equal(ctrl.stats.data.totalBytes, 100);
+  assert.match(ctrl.stats.error, /会话目录扫描不完整，读取失败/);
+  assert.match(ctrl.stats.error, /扫描错误：C:\/sessions: EACCES；C:\/sessions\/two：EBUSY；第三项；等 4 项/);
+  assert.equal(ctrl.stats.scanErrors.length, 4);
+
+  h.world.statsResponse = { ok: true, sessions: 5, archived: 4, totalBytes: 500, trashItems: 1, trashBytes: 50 };
+  await ctrl.loadStats();
+  ctrl = h.render();
+  assert.equal(ctrl.stats.data.sessions, 5);
+  assert.equal(ctrl.stats.error, '');
+  assert.deepEqual(plain(ctrl.stats.scanErrors), []);
+});
+
+test('getJson 只对 /stats 与 /candidates 放行 HTTP 200 带 scanErrors 的 ok:false 业务失败体', async () => {
+  let payload = {
+    ok: false, blocked: true, complete: false, scanErrors: ['EACCES'], error: '会话目录扫描不完整，读取失败',
+  };
+  let status = 200;
+  const sandbox = { URL, console, fetch: async () => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(payload) }) };
+  vm.createContext(sandbox);
+  vm.runInContext(read('format.js') + '\n' + read('api.js') + '\n;globalThis.__aac = { getJson };', sandbox, { filename: 'api-bundle.js' });
+  const getJson = sandbox.__aac.getJson;
+  const stats = await getJson('/stats');
+  assert.equal(stats.ok, false);
+  assert.deepEqual(plain(stats.scanErrors), ['EACCES']);
+  const cands = await getJson('/candidates?sort=age-desc');
+  assert.equal(cands.ok, false);
+  await assert.rejects(getJson('/trash'), /会话目录扫描不完整，读取失败/, '其他 GET 仍须拒绝业务失败体');
+  payload = { ok: false, error: '拒绝读取' };
+  await assert.rejects(getJson('/candidates?sort=age-desc'), /拒绝读取/, '缺少 scanErrors 的 ok:false 仍按失败抛出');
+  payload = { ok: false, scanErrors: ['EACCES'], error: '服务暂不可用' };
+  status = 503;
+  await assert.rejects(getJson('/stats'), /服务暂不可用/, 'HTTP 失败不能当业务失败放行');
+});
+
+test('清理结果文案按 toTrash 与 kind 区分移入隔离区/永久删除/中性旧记录，并用于结果卡与历史', () => {
+  const sandbox = {
+    URL,
+    h: (type, props, ...children) => ({ type, props: { ...(props || {}), children } }),
+    React: { useState: (value) => [value, () => {}], useEffect: () => {}, useRef: (value) => ({ current: value }) },
+    fmtSize: (bytes) => `${Number(bytes) || 0} B, fake`, fmtWhen: () => '2026-01-01 10:00',
+    reasonEntries: () => [], describeReasons: () => '',
+    CAND_SORT_OPTIONS: [],
+    Card: 'Card', SectionHeader: 'SectionHeader', Callout: 'Callout', Button: 'Button', Icon: 'Icon',
+    EmptyState: 'EmptyState', RetryCallout: 'RetryCallout', StatBlock: 'StatBlock', Tag: 'Tag',
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(read('views.js') + '\n;globalThis.__aac = { describeCleanOutcome, ResultCard, HistoryCard };', sandbox, { filename: 'client-state-outcome-views.js' });
+  const { describeCleanOutcome, ResultCard, HistoryCard } = sandbox.__aac;
+  // fmtSize stub's comma suffix isolates phrase shape from real unit formatting.
+  const at = 1767225600000;
+  assert.equal(describeCleanOutcome({ kind: 'auto', toTrash: true, deleted: 5, bytes: 1024 }), '移入隔离区 5 个 · 占用 1024 B, fake');
+  assert.equal(describeCleanOutcome({ kind: 'manual', toTrash: true, deleted: 5, bytes: 1024 }), '移入隔离区 5 个 · 占用 1024 B, fake');
+  assert.equal(describeCleanOutcome({ kind: 'auto', toTrash: false, deleted: 5, bytes: 1024 }), '已删除 5 个 · 释放 1024 B, fake');
+  assert.equal(describeCleanOutcome({ kind: 'manual', toTrash: false, deleted: 5, bytes: 1024 }), '已永久删除 5 个 · 释放 1024 B, fake');
+  assert.equal(describeCleanOutcome({ kind: 'auto', deleted: 5, bytes: 1024 }), '处理 5 个 · 涉及空间 1024 B, fake');
+  assert.equal(describeCleanOutcome({ kind: 'manual', deleted: 5, bytes: 1024 }), '处理 5 个 · 涉及空间 1024 B, fake');
+
+  const resultText = nodeText(ResultCard({ ctrl: { summary: { at, kind: 'auto', toTrash: true, deleted: 2, bytes: 1024, inGrace: 1, reasons: {} } } }));
+  assert.match(resultText, /移入隔离区 2 个 · 占用 1024 B, fake/);
+  assert.doesNotMatch(resultText, /已删除|删 2 个|涉及空间/);
+
+  const history = [
+    { at: at + 1, kind: 'auto', toTrash: true, deleted: 1, bytes: 1024 },
+    { at: at + 2, kind: 'manual', toTrash: true, deleted: 2, bytes: 1024 },
+    { at: at + 3, kind: 'auto', toTrash: false, deleted: 3, bytes: 1024 },
+    { at: at + 4, kind: 'manual', toTrash: false, deleted: 4, bytes: 1024 },
+    { at: at + 5, kind: 'manual', deleted: 5, bytes: 1024 },
+  ];
+  const historyText = nodeText(HistoryCard({ ctrl: { history: { data: history, loading: false, error: '' }, anyBusy: false, dismissConfirm: () => {} } }));
+  assert.match(historyText, /移入隔离区 1 个 · 占用 1024 B, fake/);
+  assert.match(historyText, /移入隔离区 2 个 · 占用 1024 B, fake/);
+  assert.match(historyText, /已删除 3 个 · 释放 1024 B, fake/);
+  assert.match(historyText, /已永久删除 4 个 · 释放 1024 B, fake/);
+  assert.match(historyText, /处理 5 个 · 涉及空间 1024 B, fake/);
+  assert.doesNotMatch(historyText, / · 删 \d+ 个 · /, '不得再用手动历史的旧“删 N 个”模板');
 });

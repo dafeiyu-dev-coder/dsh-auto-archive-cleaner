@@ -53,3 +53,44 @@ const formatFailureList = (failed) => {
   })
   return '（' + parts.join('；') + (failed.length > 4 ? '…' : '') + '）'
 }
+
+// 扫描诊断兼容旧后的 string、对象以及混合数组；展示前做有上限的摘要，避免错误面板被长路径刷满。
+const normalizeScanErrors = (value) => {
+  const raw = Array.isArray(value) ? value : (value == null || value === '' ? [] : [value])
+  const lines = []
+  for (const item of raw) {
+    let text = ''
+    if (typeof item === 'string') {
+      text = item.trim()
+    } else if (item && typeof item === 'object') {
+      const detail = item.error || item.message || item.reason || ''
+      const path = item.path || item.dir || item.workspace || ''
+      if (detail && path) text = `${path}：${detail}`
+      else if (detail || path) text = String(detail || path)
+      else {
+        try { text = JSON.stringify(item) } catch (error) { text = String(item) }
+      }
+    } else if (item != null) {
+      text = String(item)
+    }
+    text = String(text || '').trim()
+    if (text && !lines.includes(text)) lines.push(text)
+  }
+  return lines
+}
+
+const scanErrorSummary = (value) => {
+  const lines = normalizeScanErrors(value)
+  if (lines.length === 0) return ''
+  const shown = lines.slice(0, 3).join('；')
+  return lines.length > 3 ? `${shown}；等 ${lines.length} 项` : shown
+}
+
+// 业务失败仍可能带 HTTP 200；优先保留服务端的 error，再附上扫描明细摘要。
+const scanFailureMessage = (j, fallback) => {
+  const data = j && typeof j === 'object' ? j : {}
+  const base = data.error ? String(data.error) : String(fallback || '服务端未能完成读取')
+  const scan = scanErrorSummary(data.scanErrors)
+  if (!scan || base.includes(scan)) return base
+  return `${base}；扫描错误：${scan}`
+}

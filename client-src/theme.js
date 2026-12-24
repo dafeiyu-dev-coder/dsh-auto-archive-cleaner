@@ -760,7 +760,9 @@ const STYLE = `
       .aac-panel .aac-result-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--aac-muted); font-size: 12px; }
       .aac-panel .aac-result__body { display: grid; gap: 10px; min-width: 0; }
       .aac-panel .aac-result-meta .aac-icon { width: 14px; height: 14px; }
+      .aac-panel .aac-result-outcome { margin: 0; color: var(--aac-text); font-size: 16px; font-weight: 650; line-height: 1.6; letter-spacing: 0.01em; }
       .aac-panel .aac-result-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; min-width: 0; }
+      .aac-panel .aac-result-grid--single { grid-template-columns: minmax(0, 1fr); }
       .aac-panel .aac-result-grid .aac-stat { padding: 11px 12px; border-radius: 12px; background: color-mix(in srgb, var(--aac-elevated) 38%, var(--aac-card)); box-shadow: none; }
       .aac-panel .aac-result-grid .aac-stat__label { font-size: 11px; }
       .aac-panel .aac-result-grid .aac-stat__label::before { display: none; }
