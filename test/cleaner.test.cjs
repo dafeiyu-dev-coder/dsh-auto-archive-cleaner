@@ -2249,3 +2249,25 @@ test('体检报告的 lockRemoved 只反映真实移除：回收守卫忙时不�
     cleanup(home)
   }
 })
+
+test('手动删除历史记录真实 toTrash：永久删除为 false，移入隔离区为 true', async () => {
+  for (const trashDays of [0, 3]) {
+    const home = makeHome()
+    try {
+      const dir = addSession(home, '--w--', `mh${trashDays}`)
+      const old = new Date(Date.now() - 20 * 60_000)
+      const log = fs.readdirSync(dir).find((n) => n.startsWith('session.'))
+      fs.utimesSync(path.join(dir, log), old, old)
+      writeRegistry(home, [])
+      const host = await startHost(home, { trashDays })
+      const r = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: [`mh${trashDays}`] })
+      assert.equal(r.status, 200)
+      assert.equal(r.payload.deleted, 1)
+      const hist = await host.call('GET', '/auto-archive-cleaner/api/history')
+      const last = hist.payload.history[hist.payload.history.length - 1]
+      assert.equal(last.kind, 'manual')
+      assert.equal(last.toTrash, trashDays > 0)
+      assert.equal(fs.existsSync(dir), false, '无论永久删除还是移入隔离区，原位置都不应再有目录')
+    } finally { cleanup(home) }
+  }
+})

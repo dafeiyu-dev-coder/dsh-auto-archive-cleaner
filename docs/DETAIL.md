@@ -6,6 +6,7 @@
 
 ## 更新记录
 
+- **2.18.7**：`manualDelete` 两处历史写入都带上 `toTrash: manualTrashDays > 0`，使“最近清理”能按真实模式区分“移入隔离区 · 占用”与“永久删除 · 释放”；旧历史条目没有该字段时仍显示中性“处理 N 个 · 涉及空间”。
 - **2.18.6**：`restoreFromTrash` 在目录 rename 与注册表 `reattach` 都成功后，若最终清除 pending/写入受保护时间戳的 `updateState` 因 lease 失效失败，返回 `ok:false, aborted:true, leaseLost:true, rolledBack:false, restored:true, preservedAt,dest,reattached:true,id,legacy,warning`，保留已恢复目录与工作区挂载、不回滚；HTTP `/restore` 因 `aborted` 返回 409。普通状态文件 I/O 失败维持已恢复但带警告的返回。面板 `doRestore` 对 `aborted && restored` 显示“已恢复但保护记录未保存”的警告文案。
 - **2.18.5**：`doctorFix` 创建注册表 client 时传入运行锁 `lease`，删除幽灵归档条目期间丢失锁会立即中止并返回 `ok:false, aborted:true, leaseLost:true`（保留真实已完成计数），不再把 `LOCK_LOST` 吞成普通警告或报成功；`ghostsRemoved` 改为按注册表返回的 `removedKeys` 归一化后与目标幽灵 ID 求交，`remainingGhosts` 和最终成败也按这份真实证据计算，避免体检后已被并发移除的条目录虚报为已清理。
 - **发布规则（2026-12-24，未单独发版）**：版本号改为严格逐号递增：补丁修复 `2.18.4 → 2.18.5`，进入下一个 minor `2.18.5 → 2.19.0`，新 minor 出 bug 修补丁 `2.19.0 → 2.19.1`，下一轮 minor `2.19.1 → 2.20.0`；不接受跳号、重复、回退、预发布号或随手跨大版本。本地发版 `preflight` 在零改动阶段校验；独立直发和 registry 上传前按 npm `latest` 再校验一次；tag CI 复用同一函数。此规则改动只更新仓库策略、发布脚本、测试与文档，不发布新 npm 版本。
