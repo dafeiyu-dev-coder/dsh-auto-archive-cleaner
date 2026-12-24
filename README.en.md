@@ -20,6 +20,8 @@ DSH's "archive" only moves a session into the archived set; the session data sta
 
 Every release advances exactly one step from the previous version: fixes increment the patch (`2.18.4 → 2.18.5`); a new minor increments the middle number and resets the patch (`2.18.5 → 2.19.0`); a bug in that new minor is fixed with a patch (`2.19.0 → 2.19.1`, then the next minor is `2.20.0`). Skipping, reusing, downgrading or casually bumping the major version is rejected by the release preflight, the direct npm publisher and the tag CI gate. See [PUBLISH.md](PUBLISH.md) for the enforced rules and examples.
 
+> 2.18.5 makes doctor fix subject to the same run-lock lease fencing: if the lock is lost while removing ghost registry entries, the result is `aborted/leaseLost` instead of success. `ghostsRemoved` now counts only entries proven removed by the registry's `removedKeys`, so ghosts already removed elsewhere no longer inflate the count.
+
 ### Restore protection and trash management
 
 `restoreProtectHours` (0–87600, default 24, 0 disables it) only protects sessions just restored from the trash: while it is active they are not selected by idle, quota or auto-archive rules, but manual deletion is still allowed. The protection record lives under `restored` in the state file, survives restarts, and is cleaned up after expiry. It is separate from the archive grace period `graceHours`.

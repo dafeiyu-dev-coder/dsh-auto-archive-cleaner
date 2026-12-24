@@ -719,3 +719,39 @@ test('emptyTrash：第二个条目前锁失效 → 返回 aborted，已删计入
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('doctorFix：注册表删除时锁失效 → aborted，不报成功', async () => {
+  const home = makeHome()
+  try {
+    const { doctorFix } = await import(LIB('doctor.js'))
+    const paths = makePaths(home)
+    fs.mkdirSync(path.join(home, 'sessions'), { recursive: true })
+    writeRegistry(home, ['ghost-a'])
+    const lease = { assertHeld() {}, calls: 0 }
+    const registry = { available: () => true, remove: async () => { const e = new Error('lost'); e.code = 'LOCK_LOST'; throw e } }
+    const res = await doctorFix(paths, null, undefined, { lease, registry })
+    assert.equal(res.ok, false)
+    assert.equal(res.aborted, true)
+    assert.equal(res.leaseLost, true)
+    assert.equal(res.ghostsRemoved, 0)
+    assert.equal(res.remainingGhosts, 1)
+    assert.match(res.errors[0], /中止/)
+  } finally { fs.rmSync(home, { recursive: true, force: true }) }
+})
+
+test('doctorFix：只按 removedKeys 的真实证据计 ghostsRemoved', async () => {
+  const home = makeHome()
+  try {
+    const { doctorFix } = await import(LIB('doctor.js'))
+    const paths = makePaths(home)
+    fs.mkdirSync(path.join(home, 'sessions'), { recursive: true })
+    writeRegistry(home, ['ghost-a', 'ghost-b'])
+    const lease = { assertHeld() {} }
+    const registry = { available: () => true, remove: async (ids) => ({ ok: true, removedKeys: [ids[0]] }) }
+    const res = await doctorFix(paths, null, undefined, { lease, registry })
+    assert.equal(res.ghostsRemoved, 1)
+    assert.equal(res.remainingGhosts, 1)
+    assert.equal(res.ok, false)
+    assert.match(res.warnings.join('\n'), /1\/2/)
+  } finally { fs.rmSync(home, { recursive: true, force: true }) }
+})
