@@ -48,6 +48,10 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import fs from 'node:fs'
+          import path from 'node:path'
+          import { createRequire } from 'node:module'
+          const require = createRequire(path.resolve('package.json'))
+          const { classifyVersionStep } = require('./scripts/release-lib.cjs')
           const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'))
           if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(String(pkg.version))) {
             throw new Error(`refusing to publish non-stable version: ${pkg.version}`)
@@ -70,6 +74,8 @@ jobs:
             if (!(a > x || (a === x && (b > y || (b === y && c > z))))) {
               throw new Error(`target ${pkg.version} must be greater than registry latest ${latest}`)
             }
+            const step = classifyVersionStep(latest, pkg.version)
+            console.log(`registry version step ${step.kind}: ${latest} -> ${pkg.version}`)
           }
           console.log(`registry preflight passed for ${pkg.name}@${pkg.version}`)
           NODE

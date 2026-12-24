@@ -11,6 +11,7 @@ const { spawnSync } = require('node:child_process')
 const ROOT = path.resolve(__dirname, '..')
 const lib = require('../scripts/release-lib.cjs')
 const direct = require('../scripts/publish-direct.cjs')
+const tagGuard = require('../scripts/check-release.cjs')
 
 const TOKEN = 'npm_auditSecretToken1234567890abcd'
 const BASE_ENV = Object.freeze({ ...process.env, NPM_TOKEN: TOKEN })
@@ -187,6 +188,46 @@ test('semver comparison is exact for releases above 1.14.4 and large numeric par
   assert.throws(() => lib.compareSemver('2.18.4-rc.1', '1.14.4'), /non-stable semver/)
 })
 
+test('version policy allows only the next patch or next minor, with no skips', () => {
+  assert.deepEqual(lib.nextAllowedVersions('2.18.4'), { patch: '2.18.5', minor: '2.19.0' })
+  assert.deepEqual(lib.nextAllowedVersions('2.19.1'), { patch: '2.19.2', minor: '2.20.0' })
+  assert.deepEqual(lib.nextAllowedVersions('9007199254740993.0.0'), {
+    patch: '9007199254740993.0.1',
+    minor: '9007199254740993.1.0',
+  })
+  assert.deepEqual(lib.classifyVersionStep('2.18.4', '2.18.5'), { kind: 'patch', from: '2.18.4', to: '2.18.5' })
+  assert.deepEqual(lib.classifyVersionStep('2.18.4', '2.19.0'), { kind: 'minor', from: '2.18.4', to: '2.19.0' })
+  assert.equal(lib.classifyVersionStep('2.19.0', '2.19.1').kind, 'patch')
+  assert.equal(lib.classifyVersionStep('2.19.1', '2.20.0').kind, 'minor')
+  assert.equal(tagGuard.checkRegistryVersionStep('2.18.4', '2.18.5').kind, 'patch')
+  assert.equal(tagGuard.checkRegistryVersionStep('2.18.4', '2.19.0').kind, 'minor')
+
+  for (const bad of [
+    '2.18.4',
+    '2.18.3',
+    '2.18.6',
+    '2.20.0',
+    '2.19.1',
+    '3.0.0',
+    '2.18.5-rc.1',
+    '2.18.5+build',
+    '02.18.5',
+    '2.18.5 ',
+    '',
+    null,
+    undefined,
+  ]) {
+    assert.throws(
+      () => lib.classifyVersionStep('2.18.4', bad),
+      /not the next sequential release after 2\.18\.4; expected 2\.18\.5 \(patch\) or 2\.19\.0 \(minor\)/,
+      `must reject target ${String(bad)}`,
+    )
+  }
+  assert.throws(() => lib.nextAllowedVersions('2.18.4-rc.1'), /invalid current stable version/)
+  assert.throws(() => lib.nextAllowedVersions('not-a-version'), /invalid current stable version/)
+  assert.throws(() => lib.classifyVersionStep('2.18.4', '2.18.6'), /skipping, reusing, reversing or changing the major version is not allowed/)
+})
+
 test('secret redaction removes the exact token and npm_/Bearer/JSON credential shapes', () => {
   const text = `a ${TOKEN} b npm_anotherLongSecret1234567890 Bearer abc.def-123 {"token":"short","password":"p@ss"}`
   const clean = lib.redactSecret(text, TOKEN)
@@ -300,6 +341,37 @@ test('preflight rejects invalid/non-stable target versions and missing token bef
   )
   assert.equal(neverCalled.calls.length, 0)
   assertUnchanged(fixture, before)
+})
+
+test('runRelease refuses version skips before gates with zero changes and accepts a one-step patch', (t) => {
+  const fixture = makeFixture(t)
+  const before = { head: fixture.head(), pkgText: fixture.pkgText(), remoteHead: fixture.remoteHead() }
+  let checksCalled = 0
+  let publishCalled = 0
+  for (const version of ['1.2.5', '1.3.1', '1.4.0', '2.0.0', '1.2.2']) {
+    assert.throws(
+      () => lib.runRelease(releaseOptions(fixture, {
+        version,
+        runChecks: () => { checksCalled += 1; return { ok: true, status: 0 } },
+        publish: () => { publishCalled += 1; return { status: 0 } },
+      })),
+      /not the next sequential release after 1\.2\.3; expected 1\.2\.4 \(patch\) or 1\.3\.0 \(minor\)/,
+      `must reject ${version}`,
+    )
+    assertUnchanged(fixture, before, `for skipped version ${version}`)
+  }
+  assert.equal(checksCalled, 0)
+  assert.equal(publishCalled, 0)
+
+  const result = lib.runRelease(releaseOptions(fixture, {
+    version: '1.2.4',
+    message: 'fix: release 1.2.4',
+    publish: () => ({ status: 0, stdout: 'published fixture@1.2.4' }),
+  }))
+  assert.equal(result.version, '1.2.4')
+  assert.equal(result.bump, 'patch')
+  assert.equal(fixture.version(), '1.2.4')
+  assert.equal(result.commitSha, fixture.remoteHead())
 })
 
 test('runRelease refuses feature branch, detached HEAD and dirty worktree with zero changes', (t) => {
@@ -907,6 +979,49 @@ test('publishToRegistry refuses an existing version or a target not greater than
   }
 })
 
+test('publishToRegistry enforces the same one-step version policy as preflight', async (t) => {
+  const { artifact } = artifactFor(t)
+  for (const [latest, pattern] of [
+    ['1.1.9', /not the next sequential release after 1\.1\.9; expected 1\.1\.10 \(patch\) or 1\.2\.0 \(minor\)/],
+    ['1.2.1', /not the next sequential release after 1\.2\.1; expected 1\.2\.2 \(patch\) or 1\.3\.0 \(minor\)/],
+    ['1.2.0', /not the next sequential release after 1\.2\.0; expected 1\.2\.1 \(patch\) or 1\.3\.0 \(minor\)/],
+  ]) {
+    let puts = 0
+    const fetchImpl = async (_url, init = {}) => {
+      if ((init.method || 'GET') === 'GET') {
+        return new Response(JSON.stringify({
+          versions: { [latest]: {} },
+          'dist-tags': { latest },
+        }), { status: 200 })
+      }
+      puts += 1
+      return new Response('{}', { status: 201 })
+    }
+    await assert.rejects(
+      direct.publishToRegistry({ artifact, env: { NPM_TOKEN: TOKEN }, fetch: fetchImpl, log: noLog }),
+      pattern,
+      `registry latest ${latest} must not accept 1.2.3`,
+    )
+    assert.equal(puts, 0)
+  }
+
+  const minorArtifact = artifactFor(t, { version: '2.19.0' }).artifact
+  let uploadedBody
+  const fetchImpl = async (_url, init = {}) => {
+    if ((init.method || 'GET') === 'GET') {
+      return new Response(JSON.stringify({
+        versions: { '2.18.4': {}, '2.18.5': {} },
+        'dist-tags': { latest: '2.18.5' },
+      }), { status: 200 })
+    }
+    uploadedBody = JSON.parse(init.body)
+    return new Response('{}', { status: 201 })
+  }
+  const result = await direct.publishToRegistry({ artifact: minorArtifact, env: { NPM_TOKEN: TOKEN }, fetch: fetchImpl, log: noLog })
+  assert.equal(result.ok, true)
+  assert.deepEqual(uploadedBody['dist-tags'], { latest: '2.19.0' })
+})
+
 test('publishToRegistry rejects every non-OK PUT response without success logs and redacts the token', async (t) => {
   const { artifact } = artifactFor(t)
   for (const status of [401, 403, 409, 500, 503]) {
@@ -1167,6 +1282,8 @@ test('workflows pin every action to a full commit SHA, keep read-only permission
   assert.match(publish, /cancel-in-progress:\s*false/)
   assert.match(publish, /git merge-base --is-ancestor "\$GITHUB_SHA" refs\/remotes\/origin\/main/)
   assert.match(publish, /npm publish --access public --ignore-scripts/)
+  assert.match(publish, /classifyVersionStep\(latest, pkg\.version\)/)
+  assert.match(publish, /registry version step \$\{step\.kind\}: \$\{latest\} -> \$\{pkg\.version\}/)
   const testYaml = fs.readFileSync(path.join(dir, 'test.yml'), 'utf8')
   for (const command of ['npm test', 'npm run test:e2e', 'npm run check:client']) {
     assert.ok(testYaml.includes(command), `test workflow should run ${command}`)

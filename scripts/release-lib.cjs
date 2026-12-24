@@ -90,6 +90,35 @@ function compareSemver(left, right) {
   return 0
 }
 
+/**
+ * 发布版本必须每次只走一步：补丁 +1，或进入下一个 minor（补丁号归零）。
+ * 大版本升级不自动允许，避免按普通发版流程误跳 3.0.0。
+ */
+function nextAllowedVersions(current) {
+  const parts = parseSemver(current)
+  if (!parts) {
+    throw new ReleaseError(`invalid current stable version ${JSON.stringify(current)}; expected x.y.z`, 1)
+  }
+  const [major, minor, patch] = parts
+  return {
+    patch: `${major}.${minor}.${patch + 1n}`,
+    minor: `${major}.${minor + 1n}.0`,
+  }
+}
+
+function classifyVersionStep(current, target) {
+  const next = nextAllowedVersions(current)
+  if (parseSemver(target)) {
+    if (target === next.patch) return { kind: 'patch', from: current, to: target }
+    if (target === next.minor) return { kind: 'minor', from: current, to: target }
+  }
+  throw new ReleaseError(
+    `version ${JSON.stringify(target)} is not the next sequential release after ${current}; `
+      + `expected ${next.patch} (patch) or ${next.minor} (minor); skipping, reusing, reversing or changing the major version is not allowed`,
+    1,
+  )
+}
+
 function assertReleaseBranch(repoDir, spawn) {
   const branch = git(repoDir, ['symbolic-ref', '--quiet', '--short', 'HEAD'], spawn)
   if (!isOk(branch)) {
@@ -311,8 +340,9 @@ function preflight(options = {}) {
   if (pkg.version === version) {
     throw new ReleaseError(`target version ${version} already matches package.json; choose a different version`, 1)
   }
+  const versionStep = classifyVersionStep(pkg.version, version)
 
-  return { repoDir, pkgPath, originalPackageText, pkg, head, remoteMain }
+  return { repoDir, pkgPath, originalPackageText, pkg, head, remoteMain, versionStep }
 }
 
 /**
@@ -362,7 +392,7 @@ function runRelease(options = {}) {
     : (targetRepo, targetEnv) => runReleaseChecks(targetRepo, targetEnv, spawn)
 
   const pre = preflight({ repoDir, version, env, spawn })
-  const { pkgPath, originalPackageText, pkg } = pre
+  const { pkgPath, originalPackageText, pkg, versionStep } = pre
   const message = typeof options.message === 'string' && options.message.trim() !== ''
     ? options.message
     : `chore: release ${version}`
@@ -516,6 +546,7 @@ function runRelease(options = {}) {
 
   return {
     version,
+    bump: versionStep.kind,
     message,
     pushed,
     commit: commitOutput.trim(),
@@ -535,6 +566,8 @@ module.exports = {
   git,
   compareSemver,
   parseSemver,
+  nextAllowedVersions,
+  classifyVersionStep,
   assertReleaseBranch,
   assertCleanWorktree,
   readHead,

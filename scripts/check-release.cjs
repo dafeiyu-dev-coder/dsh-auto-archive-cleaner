@@ -6,6 +6,7 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const { classifyVersionStep } = require('./release-lib.cjs')
 
 const REPO_DIR = path.resolve(__dirname, '..')
 
@@ -30,6 +31,11 @@ function checkReleaseTag(refName = process.env.GITHUB_REF_NAME, repoDir = REPO_D
   return expected
 }
 
+/** Tag workflow 的 registry 版本门禁与本地发版共用同一“只能前进一小步”规则。 */
+function checkRegistryVersionStep(latest, pkgVersion) {
+  return classifyVersionStep(latest, pkgVersion)
+}
+
 if (require.main === module) {
   try {
     console.log(`release tag verified: ${checkReleaseTag()}`)
@@ -39,4 +45,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { checkReleaseTag }
+module.exports = { checkReleaseTag, checkRegistryVersionStep }

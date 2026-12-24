@@ -24,6 +24,7 @@ const {
   git,
   compareSemver,
   parseSemver,
+  classifyVersionStep,
   readHead,
   assertRemoteMainEquals,
   verifyPublishCheckout,
@@ -357,7 +358,8 @@ async function responseText(response) {
 
 /**
  * 直发 registry：
- * - GET 现有 packument，确认目标版本不存在且严格大于 latest；其他 dist-tag 原样保留。
+ * - GET 现有 packument，确认目标版本不存在、严格大于 latest 且正好是下一补丁/下一 minor；
+ *   其他 dist-tag 原样保留。
  * - PUT 请求体来自传入的 commit manifest；只有 HTTP ok 才报告成功。
  * - 所有输出与错误都脱敏，任何 401/403/409/5xx 都不会打印 published。
  */
@@ -422,6 +424,11 @@ async function publishToRegistry(options = {}) {
     }
     if (compareSemver(version, latest) <= 0) {
       throw new ReleaseError(`npm publish failed: target version ${version} must be greater than registry latest ${latest}`, 1)
+    }
+    try {
+      classifyVersionStep(latest, version)
+    } catch (error) {
+      throw new ReleaseError(`npm publish failed: ${error.message}`, 1)
     }
     existingDistTags = { ...tags }
   }
