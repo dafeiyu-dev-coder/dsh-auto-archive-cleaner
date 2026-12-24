@@ -39,13 +39,15 @@ function httpError(result) {
 
 async function getJson(path) {
   const result = await request(path, { method: 'GET' })
-  // 个别只读接口（候选/概况）需要读取 HTTP 200 的业务失败体里的 scanErrors；
-  // 只对这两个接口放行带 scanErrors 的 ok:false 响应，其他接口仍统一抛错。
+  // 个别只读接口（候选/概况/洞察）需要读取 HTTP 200 的业务失败体里的 scanErrors 或 blocked；
+  // 只对这些接口放行带 scanErrors（或 blocked:true）的 ok:false 响应，其他接口仍统一抛错。
   const data = result.data
   const readOnlyDiagnostic = path === '/stats' || path.indexOf('/candidates?') === 0
   const businessScanFailure = readOnlyDiagnostic && data.ok === false
     && Object.prototype.hasOwnProperty.call(data, 'scanErrors')
-  if (!result.httpOk || (data.ok !== true && !businessScanFailure)) {
+  const insightsBlocked = path.indexOf('/insights?') === 0 && data.ok === false
+    && (data.blocked === true || Object.prototype.hasOwnProperty.call(data, 'scanErrors'))
+  if (!result.httpOk || (data.ok !== true && !businessScanFailure && !insightsBlocked)) {
     throw new Error(httpError(result))
   }
   return data

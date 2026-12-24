@@ -881,6 +881,112 @@ const STYLE = `
       .aac-panel .aac-loading { display: flex; align-items: center; gap: 10px; color: var(--aac-muted); }
       .aac-panel.aac-panel--standalone { padding-top: 8px; }
 
+      /* 工作区规则：行卡片 + 开关 + 五个覆盖输入，全宽自适应、窄屏自动换行。 */
+      .aac-panel .aac-ws-rule-list { display: grid; gap: 10px; min-width: 0; }
+      .aac-panel .aac-ws-rule-group { display: grid; gap: 8px; min-width: 0; margin-top: 4px; }
+      .aac-panel .aac-ws-rule-group__title { color: var(--aac-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; line-height: 1.5; }
+      .aac-panel .aac-ws-rule {
+        display: grid;
+        gap: 10px;
+        min-width: 0;
+        padding: 12px;
+        border: 1px solid color-mix(in srgb, var(--aac-border) 82%, transparent);
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--aac-elevated) 34%, transparent);
+      }
+      .aac-panel .aac-ws-rule.is-set { border-color: color-mix(in srgb, var(--aac-accent) 40%, var(--aac-border)); }
+      .aac-panel .aac-ws-rule__head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+      .aac-panel .aac-ws-rule__copy { display: grid; gap: 3px; flex: 1 1 190px; min-width: 0; }
+      .aac-panel .aac-ws-rule__title { color: var(--aac-text); font-size: 13px; font-weight: 650; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
+      .aac-panel .aac-ws-rule__path { color: var(--aac-muted); font-family: var(--aac-mono); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
+      .aac-panel .aac-ws-rule__meta { color: var(--aac-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+      .aac-panel .aac-ws-rule__switch { display: flex; align-items: center; gap: 8px; flex: none; min-width: 0; cursor: pointer; }
+      .aac-panel .aac-ws-rule__switch-label { color: var(--aac-muted); font-size: 12px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+      .aac-panel .aac-ws-rule__switch-label.is-on { color: var(--aac-danger); }
+      .aac-panel .aac-ws-rule__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px 10px; min-width: 0; }
+      .aac-panel .aac-ws-rule__field { display: grid; gap: 4px; min-width: 0; }
+      .aac-panel .aac-ws-rule__field-label { color: var(--aac-muted); font-size: 11px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+      .aac-panel input.aac-input.aac-ws-rule__input { width: 100%; height: 34px; padding: 0 9px; font-size: 12px; }
+      .aac-panel .aac-ws-rule__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+      .aac-panel .aac-ws-rule__foot .aac-hint { flex: 1 1 180px; min-width: 0; }
+      .aac-panel .aac-ws-rule-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+      .aac-panel .aac-ws-rule-actions .aac-btn { flex: none; }
+
+      /* 未来 7 天清理预测：纯 CSS 柱，点击某天展开明细。 */
+      .aac-panel .aac-forecast__days { display: grid; gap: 8px; min-width: 0; }
+      .aac-panel .aac-forecast__day { display: grid; gap: 6px; min-width: 0; }
+      .aac-panel .aac-forecast__day-btn {
+        display: grid;
+        gap: 7px;
+        width: 100%;
+        min-width: 0;
+        padding: 8px 10px;
+        border: 1px solid color-mix(in srgb, var(--aac-border) 82%, transparent);
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--aac-elevated) 30%, transparent);
+        color: var(--aac-text);
+        font: inherit;
+        text-align: left;
+      }
+      .aac-panel button.aac-forecast__day-btn { cursor: pointer; }
+      .aac-panel button.aac-forecast__day-btn:hover { border-color: color-mix(in srgb, var(--aac-accent) 42%, var(--aac-border)); background: color-mix(in srgb, var(--aac-accent-b) 6%, var(--aac-elevated)); }
+      .aac-panel button.aac-forecast__day-btn:focus-visible { outline: 3px solid var(--aac-focus); outline-offset: 2px; }
+      .aac-panel .aac-forecast__day.is-open .aac-forecast__day-btn { border-color: color-mix(in srgb, var(--aac-accent) 52%, var(--aac-border)); }
+      .aac-panel .aac-forecast__day-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+      .aac-panel .aac-forecast__label { color: var(--aac-text); font-size: 12px; font-weight: 650; line-height: 1.5; min-width: 2.5em; }
+      .aac-panel .aac-forecast__count { color: var(--aac-muted); font-size: 12px; line-height: 1.5; }
+      .aac-panel .aac-forecast__bytes { color: var(--aac-accent); font-family: var(--aac-mono); font-size: 12px; line-height: 1.5; margin-left: auto; font-variant-numeric: tabular-nums; }
+      .aac-panel .aac-forecast__track { display: block; height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--aac-border) 55%, transparent); overflow: hidden; }
+      .aac-panel .aac-forecast__fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--aac-accent-a), var(--aac-accent-b)); transition: width 0.25s ease; }
+      .aac-panel .aac-forecast__day.is-empty .aac-forecast__fill { background: color-mix(in srgb, var(--aac-muted) 45%, transparent); }
+      .aac-panel .aac-forecast__items {
+        display: grid;
+        gap: 6px;
+        margin: 0 0 2px 10px;
+        padding: 8px 10px;
+        border-left: 2px solid color-mix(in srgb, var(--aac-accent) 55%, var(--aac-border));
+        border-radius: 0 10px 10px 0;
+        background: color-mix(in srgb, var(--aac-code-bg) 55%, transparent);
+        min-width: 0;
+      }
+      .aac-panel .aac-forecast__item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; color: var(--aac-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+      .aac-panel .aac-forecast__reason { color: var(--aac-text); font-weight: 600; }
+      .aac-panel .aac-forecast__where { flex: 1 1 120px; min-width: 0; font-family: var(--aac-mono); font-size: 11px; overflow-wrap: anywhere; word-break: break-word; }
+      .aac-panel .aac-forecast__item .aac-forecast__size { margin-left: auto; color: var(--aac-muted); font-family: var(--aac-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+      /* 占用与趋势：总量、内联 SVG 折线、工作区排行条。 */
+      .aac-panel .aac-trend__body { display: grid; gap: 14px; min-width: 0; }
+      .aac-panel .aac-trend__total { display: grid; gap: 2px; min-width: 0; }
+      .aac-panel .aac-trend__total-label { color: var(--aac-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; line-height: 1.5; }
+      .aac-panel .aac-trend__total-value { color: var(--aac-text); font-size: 24px; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+      .aac-panel .aac-trend__total-hint { color: var(--aac-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+      .aac-panel .aac-trend__chart-wrap {
+        display: grid;
+        gap: 6px;
+        min-width: 0;
+        padding: 10px 10px 8px;
+        border: 1px solid color-mix(in srgb, var(--aac-border) 82%, transparent);
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--aac-elevated) 30%, transparent);
+      }
+      .aac-panel .aac-trend__chart { display: block; width: 100%; height: 88px; overflow: visible; }
+      .aac-panel .aac-trend__line { fill: none; stroke: var(--aac-accent); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+      .aac-panel .aac-trend__gap-line { stroke: color-mix(in srgb, var(--aac-border) 65%, transparent); stroke-width: 1; vector-effect: non-scaling-stroke; }
+      .aac-panel .aac-trend__dot { fill: var(--aac-accent); }
+      .aac-panel .aac-trend__axis { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; color: var(--aac-muted); font-size: 11px; line-height: 1.5; min-width: 0; overflow-wrap: anywhere; }
+      .aac-panel .aac-trend__need-more { color: var(--aac-muted); font-size: 11px; line-height: 1.55; padding-top: 2px; }
+      .aac-panel .aac-rank { display: grid; gap: 10px; min-width: 0; }
+      .aac-panel .aac-rank__title-row { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+      .aac-panel .aac-rank__heading { color: var(--aac-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; line-height: 1.5; }
+      .aac-panel .aac-rank__row { display: grid; gap: 5px; min-width: 0; }
+      .aac-panel .aac-rank__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; min-width: 0; }
+      .aac-panel .aac-rank__name { color: var(--aac-text); font-size: 12px; font-weight: 650; line-height: 1.5; flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+      .aac-panel .aac-rank__size { color: var(--aac-accent); font-family: var(--aac-mono); font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+      .aac-panel .aac-rank__pct { color: var(--aac-muted); font-family: var(--aac-mono); font-size: 11px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+      .aac-panel .aac-rank__track { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--aac-border) 50%, transparent); overflow: hidden; }
+      .aac-panel .aac-rank__fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--aac-accent-a), var(--aac-accent-b)); }
+      .aac-panel .aac-rank__meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--aac-muted); font-size: 11px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere; }
+
       .aac-panel button.aac-btn:focus-visible,
       .aac-panel button.aac-step:focus-visible,
       .aac-panel input.aac-switch:focus-visible,
@@ -918,6 +1024,11 @@ const STYLE = `
         .aac-panel .aac-result-grid { grid-template-columns: minmax(0, 1fr); }
         .aac-panel .aac-card, .aac-panel .aac-rule-group, .aac-panel .aac-action-group { padding: 14px; }
         .aac-panel .aac-actions .aac-btn, .aac-panel .aac-trash-item__actions .aac-btn { flex: 1 1 auto; }
+        .aac-panel .aac-ws-rule { padding: 10px; }
+        .aac-panel .aac-ws-rule__grid { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+        .aac-panel .aac-ws-rule-actions .aac-btn { flex: 1 1 auto; }
+        .aac-panel .aac-rank__name { flex-basis: 100%; }
+        .aac-panel .aac-forecast__items { margin-left: 4px; padding: 8px; }
       }
       @media (prefers-reduced-motion: reduce) {
         .aac-panel *, .aac-panel *::before, .aac-panel *::after {

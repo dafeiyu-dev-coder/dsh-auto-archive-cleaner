@@ -30,12 +30,14 @@ function useCleanerController() {
   const [stats, setStats] = React.useState({ loading: true, error: '', scanErrors: [], data: null })
   const [history, setHistory] = React.useState({ loading: true, error: '', data: null })
   const [cands, setCands] = React.useState({ loading: true, error: '', scanErrors: [], data: null, total: null })
+  // 洞察（工作区占用/趋势/未来 7 天预测）：独立通道，失败只影响洞察卡片，不触碰其他状态。
+  const [insights, setInsights] = React.useState({ loading: true, error: '', data: null, blocked: false, warnings: [], scanErrors: [] })
 
   const formRef = React.useRef(null)
   const savedFormRef = React.useRef(null)
   const busyRef = React.useRef(null)
   // 每个读取通道独立递增；旧响应到达时发现编号已变就直接丢弃。
-  const seq = React.useRef({ state: 0, trash: 0, stats: 0, history: 0, cands: 0 })
+  const seq = React.useRef({ state: 0, trash: 0, stats: 0, history: 0, cands: 0, insights: 0 })
   const anyBusy = busy !== null
   // 同步记录忙碌状态，避免同一渲染帧里的旧回调在 React 重渲染前绕过禁用态。
   const setBusy = (value) => {
@@ -137,6 +139,31 @@ function useCleanerController() {
     }
   }
 
+  // /insights 是只读估算：失败/blocked 时保留上一次成功的数据但把错误显式暴露给洞察卡片。
+  const loadInsights = async () => {
+    const mine = ++seq.current.insights
+    setInsights((prev) => ({ ...prev, loading: true, error: '' }))
+    try {
+      const j = await getJson('/insights?days=7')
+      if (mine !== seq.current.insights) return
+      if (!j || j.ok === false) {
+        setInsights((prev) => ({
+          ...prev,
+          loading: false,
+          error: scanFailureMessage(j || {}, '服务端未能返回洞察数据'),
+          blocked: !!(j && j.blocked),
+          warnings: Array.isArray(j && j.warnings) ? j.warnings.map(String) : [],
+          scanErrors: normalizeScanErrors(j && j.scanErrors),
+        }))
+        return
+      }
+      setInsights({ loading: false, error: '', data: j, blocked: false, warnings: Array.isArray(j.warnings) ? j.warnings.map(String) : [], scanErrors: [] })
+    } catch (error) {
+      if (mine !== seq.current.insights) return
+      setInsights((prev) => ({ ...prev, loading: false, error: errText(error), blocked: false, scanErrors: [] }))
+    }
+  }
+
   // /candidates 的 items 只返回当前排序的前 100 条；新后端用 allIds 给出全部当前合格 id。
   // 有 allIds 时按全量 id 对账（隐藏仍合格的勾选保留，失效/被外部清理的移除）；
   // 旧后端缺 allIds 时，只有确认返回列表完整（items.length === total）才裁剪。
@@ -209,7 +236,7 @@ function useCleanerController() {
       if (mine !== seq.current.state) return
       applyServerState(j, false)
       // /state 成功后必须并行重拉全部动态卡片，不能用旧缓存或空数组代替。
-      await Promise.all([loadTrash(), loadStats(), loadHistory(), loadCands()])
+      await Promise.all([loadTrash(), loadStats(), loadHistory(), loadCands(), loadInsights()])
     } catch (error) {
       if (mine !== seq.current.state) return
       setState((prev) => ({ ...prev, loading: false, error: errText(error) }))
@@ -234,7 +261,7 @@ function useCleanerController() {
         setState((prev) => ({ ...prev, error: '刷新摘要失败：' + errText(error) }))
       }
     })()
-    await Promise.all([loadTrash(), loadStats(), loadHistory(), loadCands(), summaryTask])
+    await Promise.all([loadTrash(), loadStats(), loadHistory(), loadCands(), loadInsights(), summaryTask])
   }
 
   const updateForm = (updater) => {
@@ -244,6 +271,32 @@ function useCleanerController() {
       const base = prev || {}
       return typeof updater === 'function' ? updater(base) : { ...base, ...updater }
     })
+  }
+
+  // 工作区规则编辑：把改动写进 form.workspaceRules 草稿（组件只读草稿，不在 render 里重置输入）。
+  // 某行变成空规则（never=false 且全部覆盖为空串）时立即从草稿移除；保存前由 validateForm 统一归一化。
+  const updateWorkspaceRule = (path, patch) => {
+    const target = String(path == null ? '' : path)
+    if (!target) return
+    updateForm((prev) => {
+      const list = Array.isArray(prev.workspaceRules) ? prev.workspaceRules : []
+      let found = false
+      const next = list.map((rule) => {
+        if (!rule || rule.path !== target) return rule
+        found = true
+        return { ...rule, ...(patch && typeof patch === 'object' ? patch : {}) }
+      })
+      if (!found) next.push({ ...workspaceRuleDraft({ path: target }), ...(patch && typeof patch === 'object' ? patch : {}) })
+      return { ...prev, workspaceRules: next.filter((rule) => !isWorkspaceRuleDraftEmpty(rule)) }
+    })
+  }
+
+  const removeWorkspaceRule = (path) => {
+    const target = String(path == null ? '' : path)
+    updateForm((prev) => ({
+      ...prev,
+      workspaceRules: (Array.isArray(prev.workspaceRules) ? prev.workspaceRules : []).filter((rule) => !rule || rule.path !== target),
+    }))
   }
 
   const discardChanges = () => {
@@ -281,7 +334,13 @@ function useCleanerController() {
       // 后续危险操作提示都以服务端确认值为准，避免把前端提交值当成已生效配置。
       // 旧后端没有 saved 时退回使用刚提交并校验过的 checked.patch。
       const savedPatch = j.saved && typeof j.saved === 'object' && !Array.isArray(j.saved) ? j.saved : null
-      const acceptedPatch = savedPatch || checked.patch
+      // 旧后端的 saved 回执可能不含 workspaceRules（新增字段），此时沿用刚提交并校验过的规则，
+      // 避免把本地规则基线错误清空；新后端回传了 workspaceRules 时以服务端确认值为准。
+      const acceptedPatch = savedPatch
+        ? (Array.isArray(savedPatch.workspaceRules)
+            ? savedPatch
+            : { ...savedPatch, workspaceRules: Array.isArray(checked.patch.workspaceRules) ? checked.patch.workspaceRules : [] })
+        : checked.patch
       const baseConfig = state.config && typeof state.config === 'object' ? state.config : {}
       const nextConfig = { ...baseConfig, ...acceptedPatch }
       const nextForm = formFromConfig(nextConfig)
@@ -327,6 +386,8 @@ function useCleanerController() {
       } else {
         setStatus({ tone: 'warn', text: '配置已保存，但暂时没有读到刷新后的服务端配置；当前显示刚保存的值，稍后可重试读取。' })
       }
+      // 保存成功后规则/预测/占用可能已变化：异步重拉洞察，不阻塞保存状态收尾，也不影响保存结果。
+      loadInsights()
     } catch (error) {
       setStatus({ tone: 'error', text: `保存失败：${errText(error)}` })
     } finally {
@@ -900,12 +961,13 @@ function useCleanerController() {
 
   return {
     state, form, savedForm, status, fieldErrors, busy, confirm, logs, details, reasons, resultMeta, summary,
-    picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands, formEpoch,
+    picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands, formEpoch, insights,
     dirty, anyBusy, savedTrashDays, selectedIds, confirmRun, confirmDelete, confirmEmpty, formLocked,
-    refreshAll, loadTrash, loadStats, loadHistory, loadCands, refreshAfterAction,
+    refreshAll, loadTrash, loadStats, loadHistory, loadCands, loadInsights, refreshAfterAction,
     updateForm, discardChanges, save, doClean, doDelete, doRestore, doPurgeOne, doPurgeAll, doNotifyTest, doFix,
     onRunClick, onDeleteClick, onRestoreClick, onPurgeOneClick, onEmptyTrashClick,
     dismissConfirm, toggleCandidate, toggleShowAllCands, toggleShowAllTrash, changeCandSort,
     preview, refreshCands, refreshStats, applyObserveMode, resultActionLabel,
+    updateWorkspaceRule, removeWorkspaceRule,
   }
 }

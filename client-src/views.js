@@ -231,6 +231,144 @@ function RulesCard({ ctrl }) {
       RULE_GROUPS.map((group) => h(RuleGroup, { key: group.id, ctrl, group }))))
 }
 
+// 工作区级规则的输入定义（仅展示用；校验/归一化在 form-model.js 的 normalizeWorkspaceRules）。
+const WORKSPACE_RULE_INPUTS = [
+  { key: 'graceHours', label: '归档宽限期（小时）', integer: false },
+  { key: 'idleDays', label: '闲置天数', integer: false },
+  { key: 'autoArchiveDays', label: '自动归档天数', integer: true },
+  { key: 'keepRecent', label: '保留最近会话数', integer: true },
+  { key: 'maxTotalMB', label: '会话总量上限（MB）', integer: false },
+]
+
+function workspaceRuleName(ws, fallbackPath) {
+  const path = ws && typeof ws.path === 'string' ? ws.path : String(fallbackPath || '')
+  const title = ws && typeof ws.title === 'string' && ws.title.trim() ? ws.title.trim() : ''
+  return { path, title: title || path }
+}
+
+// 单行工作区规则：所有输入值都来自 ctrl.form.workspaceRules 里的文本草稿，组件自身不保存输入副本，
+// 因此父级任何状态变化触发的重渲染都不会重置正在输入的内容。
+function WorkspaceRuleRow({ ctrl, ws, rule, locked }) {
+  const name = workspaceRuleName(ws, rule && rule.path)
+  const path = name.path
+  const never = !!(rule && rule.never === true)
+  const active = !!rule
+  return h('div', { className: 'aac-ws-rule' + (active ? ' is-set' : '') },
+    h('div', { className: 'aac-ws-rule__head' },
+      h('div', { className: 'aac-ws-rule__copy' },
+        h('div', { className: 'aac-ws-rule__title', title: name.title }, name.title),
+        h('div', { className: 'aac-ws-rule__path', title: path }, path),
+        ws
+          ? h('div', { className: 'aac-ws-rule__meta' },
+              `会话 ${Number(ws.sessions) || 0} 个 · 占用 ${fmtSize(ws.bytes)} · 可清理估算 ${fmtSize(ws.cleanableBytes)}`)
+          : h('div', { className: 'aac-ws-rule__meta' }, '当前工作区列表里没有它，但已保存的规则仍会显示并随配置一起保存。')),
+      h('label', { className: 'aac-ws-rule__switch' },
+        h('input', {
+          type: 'checkbox',
+          role: 'switch',
+          className: 'aac-switch',
+          'aria-checked': never,
+          'aria-label': `${name.title}：永不自动清理`,
+          checked: never,
+          disabled: locked,
+          onChange: (event) => ctrl.updateWorkspaceRule(path, { never: event.target.checked }),
+        }),
+        h('span', { className: 'aac-ws-rule__switch-label' + (never ? ' is-on' : '') }, '永不自动清理'))),
+    h('div', { className: 'aac-ws-rule__grid' },
+      WORKSPACE_RULE_INPUTS.map((def) => {
+        const text = rule && rule[def.key] != null ? String(rule[def.key]) : ''
+        return h('label', { className: 'aac-ws-rule__field', key: def.key },
+          h('span', { className: 'aac-ws-rule__field-label' }, def.label),
+          h('input', {
+            type: 'text',
+            inputMode: def.integer ? 'numeric' : 'decimal',
+            autoComplete: 'off',
+            spellCheck: false,
+            className: 'aac-input aac-ws-rule__input',
+            placeholder: '继承全局',
+            'aria-label': `${name.title}：${def.label}`,
+            disabled: locked,
+            value: text,
+            onChange: (event) => ctrl.updateWorkspaceRule(path, { [def.key]: event.target.value }),
+          }))
+      })),
+    active
+      ? h('div', { className: 'aac-ws-rule__foot' },
+          h('span', { className: 'aac-hint' }, never ? '永不自动清理：仅禁止自动清理，手动删除仍可用。' : '留空的字段继承全局规则；全部留空且关闭开关即移除这条规则。'),
+          h(Button, {
+            tone: 'ghost',
+            className: 'aac-ws-rule__remove',
+            disabled: locked,
+            'aria-label': `移除 ${name.title} 的工作区规则`,
+            onClick: () => ctrl.removeWorkspaceRule(path),
+          }, '移除规则'))
+      : null)
+}
+
+function WorkspaceRulesCard({ ctrl }) {
+  const ins = ctrl.insights || {}
+  const draft = Array.isArray(ctrl.form.workspaceRules) ? ctrl.form.workspaceRules : []
+  const draftByPath = {}
+  for (const rule of draft) {
+    if (rule && typeof rule.path === 'string' && rule.path) draftByPath[rule.path] = rule
+  }
+  // 工作区列表以最近一次成功的洞察为准；读取失败时仍保留上一次成功列表（错误在卡片内单独提示）。
+  const insightsData = ins.data && ins.data.ok !== false ? ins.data : null
+  const listed = []
+  const listedPaths = {}
+  if (insightsData && Array.isArray(insightsData.workspaces)) {
+    for (const ws of insightsData.workspaces) {
+      if (!ws || typeof ws.path !== 'string' || !ws.path || listedPaths[ws.path]) continue
+      listedPaths[ws.path] = true
+      listed.push(ws)
+    }
+  }
+  const extraRules = draft.filter((rule) => rule && rule.path && !listedPaths[rule.path])
+  const locked = ctrl.anyBusy || ctrl.formLocked
+  return h(Card, { className: 'aac-workspace-rules' },
+    h(SectionHeader, {
+      eyebrow: 'WORKSPACE RULES',
+      title: '工作区规则',
+      description: '按工作区覆盖全局规则；数字留空即继承全局，保存时只提交有覆盖的工作区。',
+    }),
+    ins.error ? h(RetryCallout, {
+      message: `读取工作区/洞察失败：${ins.error}。下方已保存的规则仍可编辑，其余卡片不受影响。`,
+      onRetry: () => ctrl.loadInsights(),
+      retryLabel: '重试读取洞察',
+      disabled: locked,
+    }) : null,
+    insightWarnings(ins).length > 0 ? h(Callout, { tone: 'warn', role: 'status' },
+      ...insightWarnings(ins).map((line, index) => h('div', { key: index }, '• ' + line))) : null,
+    ins.loading && !insightsData ? h('p', { className: 'aac-hint', role: 'status' }, '正在读取工作区列表…') : null,
+    ins.loading && insightsData ? h('p', { className: 'aac-hint' }, '正在刷新工作区列表…') : null,
+    listed.length === 0 && extraRules.length === 0 && !ins.loading && !ins.error
+      ? h(EmptyState, null, '还没有发现工作区；配置生效并扫描后这里会列出可设规则的工作区。')
+      : null,
+    listed.length > 0
+      ? h('div', { className: 'aac-ws-rule-list' },
+          listed.map((ws) => h(WorkspaceRuleRow, {
+            key: ws.path, ctrl, ws, rule: draftByPath[ws.path] || null, locked,
+          })))
+      : null,
+    extraRules.length > 0
+      ? h('div', { className: 'aac-ws-rule-group' },
+          h('div', { className: 'aac-ws-rule-group__title' }, '已配置、但不在当前工作区列表中的规则'),
+          h('div', { className: 'aac-ws-rule-list' },
+            extraRules.map((rule) => h(WorkspaceRuleRow, {
+              key: rule.path, ctrl, ws: null, rule, locked,
+            }))))
+      : null,
+    h('div', { className: 'aac-ws-rule-actions' },
+      h(Button, {
+        tone: 'primary',
+        disabled: locked || !ctrl.dirty,
+        onClick: () => ctrl.save(),
+      }, ctrl.busy === 'save' ? '保存中…' : '保存工作区规则'),
+      h('span', { className: 'aac-hint' }, ctrl.dirty
+        ? '工作区规则与全局配置一起保存；没有覆盖的工作区不会写入。'
+        : '切换「永不自动清理」或填写任一数字即可为工作区建立覆盖；「永不自动清理」只禁止自动清理，手动删除仍可用。')))
+}
+
 function ProtectionCard({ ctrl }) {
   const form = ctrl.form
   const areas = [
@@ -408,6 +546,238 @@ function OverviewCard({ ctrl }) {
       Number(statsData.invalidTrashItems) > 0 ? h(Callout, { tone: 'warn' },
         `其中损坏的隔离区条目 ${Number(statsData.invalidTrashItems)} 个（不可恢复，可永久删除）。`) : null) : null,
     !statsData && !ctrl.stats.loading && !ctrl.stats.error ? h(EmptyState, null, '暂无概况数据。') : null)
+}
+
+function insightNumber(value) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 0
+}
+
+// 洞察卡片的告警行：warnings 与 scanErrors 合并去重；没有时返回空数组。
+function insightWarnings(ins) {
+  const lines = []
+  const push = (value) => {
+    const text = typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim()
+    if (text && lines.indexOf(text) === -1) lines.push(text)
+  }
+  if (ins && Array.isArray(ins.scanErrors)) for (const line of ins.scanErrors) push(line)
+  if (ins && Array.isArray(ins.warnings)) for (const line of ins.warnings) push(line)
+  return lines
+}
+
+function ForecastItemRow({ item }) {
+  const rawReason = item && item.reason != null ? String(item.reason) : ''
+  const reason = rawReason ? (REASON_LABELS[rawReason] || rawReason) : '—'
+  const workspaceText = item && item.workspace != null ? String(item.workspace).trim() : ''
+  const id = item && item.id != null ? String(item.id) : ''
+  const where = workspaceText || (id ? id.slice(0, 8) : '—')
+  const whereTitle = item && item.workspacePath ? String(item.workspacePath) : (workspaceText || id)
+  return h('div', { className: 'aac-forecast__item' },
+    h('span', { className: 'aac-forecast__reason' }, reason),
+    h('span', { className: 'aac-forecast__where', title: whereTitle }, where),
+    h('span', { className: 'aac-forecast__size' }, fmtSize(insightNumber(item && item.size))))
+}
+
+// 未来 7 天清理预测：总量只做保守估算展示，不参与任何实际清理判断。
+function ForecastCard({ ctrl }) {
+  const ins = ctrl.insights || {}
+  const [openKey, setOpenKey] = React.useState(null)
+  // 出错/blocked 时不显示旧的预测结果，避免把过期估算当成当前预测；其他卡片各自读自己的状态，不受影响。
+  const data = ins.error ? null : (ins.data && ins.data.ok !== false ? ins.data : null)
+  const forecast = data && Array.isArray(data.forecast)
+    ? data.forecast.filter((day) => day && typeof day === 'object')
+    : []
+  const dayMetrics = forecast.map((day, index) => {
+    const bytes = Math.max(0, insightNumber(day.bytes))
+    const count = Math.max(0, insightNumber(day.count))
+    const items = Array.isArray(day.items) ? day.items.filter((item) => item && typeof item === 'object') : []
+    return {
+      key: `${day.date || day.label || 'day'}-${index}`,
+      label: String(day.label || day.date || '—'),
+      date: String(day.date || ''),
+      count, bytes, items,
+    }
+  })
+  const totalCount = dayMetrics.reduce((sum, day) => sum + day.count, 0)
+  const totalBytes = dayMetrics.reduce((sum, day) => sum + day.bytes, 0)
+  const maxBytes = dayMetrics.reduce((max, day) => Math.max(max, day.bytes), 0)
+  const warnings = insightWarnings(ins)
+  const generated = data && Number.isFinite(Number(data.generatedAt)) ? fmtWhen(Number(data.generatedAt)) : ''
+  return h(Card, { className: 'aac-forecast' },
+    h(SectionHeader, {
+      eyebrow: 'FORECAST',
+      title: '未来 7 天清理预测',
+      description: '按当前规则估算，不含未来新写入/执行窗口/单轮上限',
+      actions: generated ? h('span', { className: 'aac-hint' }, `生成于 ${generated}`) : null,
+    }),
+    ins.error ? h(RetryCallout, {
+      message: `读取清理预测失败：${ins.error}`,
+      onRetry: () => ctrl.loadInsights(),
+      retryLabel: '重试读取洞察',
+      disabled: !!ctrl.anyBusy,
+    }) : null,
+    !ins.error && warnings.length > 0 ? h(Callout, { tone: 'warn', role: 'status' },
+      ...warnings.map((line, index) => h('div', { key: index }, '• ' + line))) : null,
+    !ins.error && !data && ins.loading ? h('p', { className: 'aac-hint', role: 'status' }, '正在估算未来 7 天清理预测…') : null,
+    !ins.error && data && ins.loading ? h('p', { className: 'aac-hint' }, '正在刷新清理预测…') : null,
+    !ins.error && data
+      ? (forecast.length === 0 || (totalCount === 0 && totalBytes === 0)
+          ? h(EmptyState, null, '未来7天无到期会话')
+          : h('div', { className: 'aac-forecast__days' },
+              dayMetrics.map((day) => {
+                const open = openKey === day.key && day.items.length > 0
+                const interactive = day.items.length > 0
+                const width = maxBytes > 0 ? Math.max(0, Math.min(100, (day.bytes / maxBytes) * 100)) : 0
+                const toggle = () => setOpenKey((prev) => (prev === day.key ? null : day.key))
+                const bar = [
+                  h('span', { className: 'aac-forecast__day-head', key: 'head' },
+                    h('span', { className: 'aac-forecast__label' }, day.label),
+                    h('span', { className: 'aac-forecast__count' }, `${day.count} 个`),
+                    h('span', { className: 'aac-forecast__bytes' }, fmtSize(day.bytes))),
+                  h('span', { className: 'aac-forecast__track', key: 'track', 'aria-hidden': 'true' },
+                    h('span', { className: 'aac-forecast__fill', style: { width: width.toFixed(1) + '%' } })),
+                ]
+                return h('div', {
+                  className: 'aac-forecast__day' + (open ? ' is-open' : '') + (interactive ? ' is-clickable' : ' is-empty'),
+                  key: day.key,
+                },
+                  interactive
+                    ? h('button', {
+                        type: 'button',
+                        className: 'aac-forecast__day-btn',
+                        'aria-expanded': open,
+                        'aria-label': `${day.label}：${day.count} 个到期会话，共 ${fmtSize(day.bytes)}，${open ? '收起' : '展开'}明细`,
+                        title: open ? '点击收起明细' : '点击查看明细',
+                        onClick: toggle,
+                      }, ...bar)
+                    : h('div', { className: 'aac-forecast__day-btn' }, ...bar),
+                  open
+                    ? h('div', { className: 'aac-forecast__items' },
+                        day.items.map((item, index) => h(ForecastItemRow, {
+                          key: `${item.id || 'item'}-${index}`, item,
+                        })))
+                    : null)
+              })))
+      : null,
+    !ins.error && !data && !ins.loading ? h(EmptyState, null, '暂无清理预测数据。') : null)
+}
+
+// 占用与趋势：总量、最近样本折线（纯内联 SVG，0/1 个样本都安全）与工作区占用排行。
+function TrendCard({ ctrl }) {
+  const ins = ctrl.insights || {}
+  const raw = ins.data && ins.data.ok !== false ? ins.data : null
+  const data = ins.error ? null : raw
+  const totals = data && data.totals && typeof data.totals === 'object' ? data.totals : {}
+  const totalBytes = Math.max(0, insightNumber(totals.bytes))
+  const sessions = Math.max(0, insightNumber(totals.sessions))
+  const archived = Math.max(0, insightNumber(totals.archived))
+  const cleanableBytes = Math.max(0, insightNumber(totals.cleanableBytes))
+  const workspaces = data && Array.isArray(data.workspaces)
+    ? data.workspaces.filter((ws) => ws && typeof ws === 'object')
+    : []
+  const wsCount = data
+    ? (Array.isArray(data.workspaces) ? data.workspaces.length : Math.max(0, insightNumber(totals.workspaces)))
+    : 0
+  const ranking = workspaces.map((ws, index) => {
+    const name = workspaceRuleName(ws, ws.path)
+    const bytes = Math.max(0, insightNumber(ws.bytes))
+    return {
+      key: `${name.path || 'ws'}-${index}`,
+      title: name.title,
+      path: name.path,
+      bytes,
+      sessions: Math.max(0, insightNumber(ws.sessions)),
+      archived: Math.max(0, insightNumber(ws.archivedSessions)),
+      cleanable: Math.max(0, insightNumber(ws.cleanableBytes)),
+      pct: totalBytes > 0 ? Math.max(0, Math.min(100, (bytes / totalBytes) * 100)) : 0,
+    }
+  }).sort((a, b) => b.bytes - a.bytes)
+  const samples = (data && Array.isArray(data.history) ? data.history : [])
+    .filter((s) => s && typeof s === 'object' && Number.isFinite(Number(s.at)) && Number.isFinite(Number(s.totalBytes)))
+    .slice(-24)
+    .map((s) => ({ at: Number(s.at), day: s.day ? String(s.day) : '', bytes: Math.max(0, Number(s.totalBytes)) }))
+  const maxSample = samples.reduce((max, s) => Math.max(max, s.bytes), 0)
+  const plotW = 300
+  const plotH = 80
+  const yTop = 8
+  const yBottom = 70
+  const points = samples.map((s, index) => {
+    const x = samples.length === 1 ? plotW / 2 : (index / (samples.length - 1)) * plotW
+    const y = maxSample > 0 ? yBottom - (s.bytes / maxSample) * (yBottom - yTop) : yBottom
+    return { x: Number(x.toFixed(2)), y: Number(y.toFixed(2)), bytes: s.bytes, at: s.at, day: s.day }
+  })
+  const latest = samples.length > 0 ? samples[samples.length - 1] : null
+  const warnings = insightWarnings(ins)
+  return h(Card, { className: 'aac-trend' },
+    h(SectionHeader, {
+      eyebrow: 'STORAGE & TREND',
+      title: '占用与趋势',
+      description: '总量、最近真实清理轮次的样本，以及各工作区占用排行与可清理估算。',
+      actions: h(Button, {
+        tone: 'ghost',
+        disabled: !!ctrl.anyBusy || !!ins.loading,
+        onClick: () => ctrl.loadInsights(),
+      }, ins.loading ? '刷新中…' : '刷新洞察'),
+    }),
+    ins.error ? h(RetryCallout, {
+      message: `读取占用与趋势失败：${ins.error}`,
+      onRetry: () => ctrl.loadInsights(),
+      retryLabel: '重试读取洞察',
+      disabled: !!ctrl.anyBusy,
+    }) : null,
+    !ins.error && warnings.length > 0 ? h(Callout, { tone: 'warn', role: 'status' },
+      ...warnings.map((line, index) => h('div', { key: index }, '• ' + line))) : null,
+    !ins.error && !data && ins.loading ? h('p', { className: 'aac-hint', role: 'status' }, '正在读取占用与趋势…') : null,
+    !ins.error && data && ins.loading ? h('p', { className: 'aac-hint' }, '正在刷新占用与趋势…') : null,
+    !ins.error && data
+      ? h('div', { className: 'aac-trend__body' },
+          h('div', { className: 'aac-trend__total' },
+            h('div', { className: 'aac-trend__total-label' }, '总量 totalBytes'),
+            h('div', { className: 'aac-trend__total-value' }, fmtSize(totalBytes)),
+            h('div', { className: 'aac-trend__total-hint' },
+              `会话 ${sessions} 个 · 已归档 ${archived} 个 · 工作区 ${wsCount} 个 · 可清理估算 ${fmtSize(cleanableBytes)}`)),
+          h('div', { className: 'aac-trend__chart-wrap' },
+            samples.length > 0
+              ? h('svg', {
+                  className: 'aac-trend__chart',
+                  viewBox: `0 0 ${plotW} ${plotH}`,
+                  preserveAspectRatio: 'none',
+                  role: 'img',
+                  'aria-label': `占用趋势：${samples.length} 个样本，最新 ${fmtSize(latest.bytes)}`,
+                },
+                h('line', { className: 'aac-trend__gap-line', x1: 0, y1: yBottom, x2: plotW, y2: yBottom }),
+                points.length > 1
+                  ? h('polyline', { className: 'aac-trend__line', points: points.map((p) => `${p.x},${p.y}`).join(' ') })
+                  : null,
+                points.length === 1
+                  ? h('circle', { className: 'aac-trend__dot', cx: points[0].x, cy: points[0].y, r: 3.4 })
+                  : h('circle', { className: 'aac-trend__dot', cx: points[points.length - 1].x, cy: points[points.length - 1].y, r: 2.8 }))
+              : h('div', { className: 'aac-hint' }, '暂无历史样本，第一次真实清理后开始记录趋势。'),
+            h('div', { className: 'aac-trend__axis' },
+              h('span', null, samples.length > 0 ? `最近 ${samples.length} 个样本` : '历史样本 0 个'),
+              h('span', null, latest ? `最新 ${latest.day || fmtWhen(latest.at)} · ${fmtSize(latest.bytes)}` : '—')),
+            samples.length <= 1
+              ? h('div', { className: 'aac-trend__need-more' }, '还需更多真实清理轮次')
+              : null),
+          h('div', { className: 'aac-rank' },
+            h('div', { className: 'aac-rank__title-row' },
+              h('span', { className: 'aac-rank__heading' }, '工作区占用排行'),
+              h('span', { className: 'aac-hint' }, `共 ${ranking.length} 个工作区，按占用从高到低`)),
+            ranking.length === 0
+              ? h(EmptyState, null, '还没有工作区占用数据。')
+              : ranking.map((row) => h('div', { className: 'aac-rank__row', key: row.key },
+                  h('div', { className: 'aac-rank__head' },
+                    h('span', { className: 'aac-rank__name', title: row.path }, row.title),
+                    h('span', { className: 'aac-rank__size' }, fmtSize(row.bytes)),
+                    h('span', { className: 'aac-rank__pct' }, row.pct.toFixed(1) + '%')),
+                  h('div', { className: 'aac-rank__track', 'aria-hidden': 'true' },
+                    h('div', { className: 'aac-rank__fill', style: { width: row.pct.toFixed(1) + '%' } })),
+                  h('div', { className: 'aac-rank__meta' },
+                    h('span', null, `会话 ${row.sessions} 个`),
+                    h('span', null, `可清理估算 ${fmtSize(row.cleanable)}`),
+                    h('span', null, `已归档 ${row.archived} 个`))))))
+      : null,
+    !ins.error && !data && !ins.loading ? h(EmptyState, null, '暂无占用与趋势数据。') : null)
 }
 
 function HistoryCard({ ctrl }) {
@@ -611,11 +981,14 @@ function SettingsView() {
     h('div', { className: 'aac-dashboard' },
       h('div', { className: 'aac-column' },
         h(RulesCard, { ctrl }),
+        h(WorkspaceRulesCard, { ctrl }),
         h(ProtectionCard, { ctrl }),
         h(OperationsCard, { ctrl })),
       h('div', { className: 'aac-column' },
         h(ResultCard, { ctrl }),
         h(OverviewCard, { ctrl }),
+        h(TrendCard, { ctrl }),
+        h(ForecastCard, { ctrl }),
         h(HistoryCard, { ctrl }),
         h(ManualCleanupCard, { ctrl }),
         h(QuarantineCard, { ctrl }),

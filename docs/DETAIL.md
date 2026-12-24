@@ -6,6 +6,8 @@
 
 ## 更新记录
 
+- **2.19.0**：新增 `workspaceRules` 按工作区覆盖自动清理（`never`、`graceHours`、`idleDays`、`autoArchiveDays`、`keepRecent`、`maxTotalMB`，未填字段继承全局；最多 100 条，重复路径/非法值整组拒绝并暂停自动清理）。闲置、自动归档、归档宽限、保留最近 N 个与工作区容量上限均按会话所属工作区的有效规则计算；全局白名单、当前会话、刚写入保护、退避和恢复保护期继续叠加，手动清理不受影响。新增只读 `GET /insights?days=7`（总量、工作区占用排行、每日用量趋势）与 `GET /forecast`（未来 7 天按天到期的归档宽限/闲置/自动归档预测）；正常清理轮次把每日面积写入状态 `usageHistory`（最多 90 天，仅天/时间/字节/会话数，不含会话 id 或路径）。设置面板新增“工作区规则”“未来 7 天预测”“工作区占用与趋势”三块；扫描不完整时接口失败关闭。
+
 - **2.18.7**：`manualDelete` 两处历史写入都带上 `toTrash: manualTrashDays > 0`，使“最近清理”能按真实模式区分“移入隔离区 · 占用”与“永久删除 · 释放”；旧历史条目没有该字段时仍显示中性“处理 N 个 · 涉及空间”。
 - **2.18.6**：`restoreFromTrash` 在目录 rename 与注册表 `reattach` 都成功后，若最终清除 pending/写入受保护时间戳的 `updateState` 因 lease 失效失败，返回 `ok:false, aborted:true, leaseLost:true, rolledBack:false, restored:true, preservedAt,dest,reattached:true,id,legacy,warning`，保留已恢复目录与工作区挂载、不回滚；HTTP `/restore` 因 `aborted` 返回 409。普通状态文件 I/O 失败维持已恢复但带警告的返回。面板 `doRestore` 对 `aborted && restored` 显示“已恢复但保护记录未保存”的警告文案。
 - **2.18.5**：`doctorFix` 创建注册表 client 时传入运行锁 `lease`，删除幽灵归档条目期间丢失锁会立即中止并返回 `ok:false, aborted:true, leaseLost:true`（保留真实已完成计数），不再把 `LOCK_LOST` 吞成普通警告或报成功；`ghostsRemoved` 改为按注册表返回的 `removedKeys` 归一化后与目标幽灵 ID 求交，`remainingGhosts` 和最终成败也按这份真实证据计算，避免体检后已被并发移除的条目录虚报为已清理。

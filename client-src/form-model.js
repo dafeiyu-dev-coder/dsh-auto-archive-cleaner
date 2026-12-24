@@ -103,6 +103,124 @@ function lineToArray(text) {
   return String(text || '').split('\n').map((s) => s.trim()).filter(Boolean)
 }
 
+// 工作区级规则覆盖：表单草稿里只保存文本（空串=继承全局），保存前统一归一化为 number|null。
+// never=true 仅禁止自动清理，手动删除仍可用；没有任何覆盖且 never=false 的工作区不写入。
+const WORKSPACE_RULE_FIELDS = [
+  ['graceHours', '归档宽限期（小时）'],
+  ['idleDays', '闲置天数'],
+  ['autoArchiveDays', '自动归档天数'],
+  ['keepRecent', '保留最近会话数'],
+  ['maxTotalMB', '会话总量上限（MB）'],
+]
+
+function workspaceRuleText(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
+}
+
+function workspaceRuleDraft(rule) {
+  const r = rule && typeof rule === 'object' && !Array.isArray(rule) ? rule : {}
+  const next = { path: typeof r.path === 'string' ? r.path.trim() : '', never: r.never === true }
+  for (const [key] of WORKSPACE_RULE_FIELDS) next[key] = workspaceRuleText(r[key])
+  return next
+}
+
+function workspaceRulesFromConfig(config) {
+  const c = config && typeof config === 'object' ? config : {}
+  const raw = Array.isArray(c.workspaceRules) ? c.workspaceRules : []
+  const seen = new Set()
+  const list = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || typeof item.path !== 'string') continue
+    const path = item.path.trim()
+    if (!path || seen.has(path)) continue
+    seen.add(path)
+    list.push({ ...workspaceRuleDraft(item), path })
+  }
+  return list
+}
+
+// 一行草稿是否为空规则：never 关闭且所有覆盖字段都是空串时，不视为一条规则。
+function isWorkspaceRuleDraftEmpty(rule) {
+  if (!rule || rule.never === true) return false
+  for (const [key] of WORKSPACE_RULE_FIELDS) {
+    if (String(rule[key] == null ? '' : rule[key]).trim() !== '') return false
+  }
+  return true
+}
+
+function normalizeWorkspaceRules(rules) {
+  const errors = []
+  const list = []
+  const raw = Array.isArray(rules) ? rules : []
+  const seen = new Set()
+  for (const rule of raw) {
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
+      errors.push('工作区规则格式不合法')
+      continue
+    }
+    const path = String(rule.path == null ? '' : rule.path).trim()
+    if (!path) {
+      errors.push('工作区规则缺少工作区路径')
+      continue
+    }
+    if (seen.has(path)) {
+      errors.push(`工作区规则存在重复的工作区：${path}`)
+      continue
+    }
+    seen.add(path)
+    const values = {}
+    let hasOverride = rule.never === true
+    for (const [key, label] of WORKSPACE_RULE_FIELDS) {
+      const prefix = `工作区规则「${path}」的${label}`
+      const rawValue = rule[key]
+      let value = null
+      if (rawValue === null || rawValue === undefined) {
+        value = null
+      } else if (typeof rawValue === 'number') {
+        if (!Number.isFinite(rawValue)) { errors.push(`${prefix}必须是有限数字`); continue }
+        value = rawValue
+      } else {
+        const text = String(rawValue).trim()
+        if (text === '') {
+          value = null
+        } else {
+          const parsed = Number(text)
+          if (!Number.isFinite(parsed)) { errors.push(`${prefix}必须是数字`); continue }
+          value = parsed
+        }
+      }
+      if (value === null) {
+        values[key] = null
+        continue
+      }
+      const [lo, hi, integer] = LIMITS[key] || [0, Infinity]
+      if (value < lo) {
+        errors.push(value < 0 ? `${prefix}不能为负数` : `${prefix}必须在 ${lo}～${hi} 之间`)
+        continue
+      }
+      if (value > hi) {
+        errors.push(`${prefix}必须在 ${lo}～${hi} 之间`)
+        continue
+      }
+      if (integer && !Number.isInteger(value)) {
+        errors.push(`${prefix}必须是整数`)
+        continue
+      }
+      values[key] = value
+      hasOverride = true
+    }
+    if (hasOverride) {
+      // 后端按整份替换保存；未覆盖的字段显式写 null，表示继承全局；字段顺序固定，便于比较/审计。
+      const entry = { path, never: rule.never === true }
+      for (const [key] of WORKSPACE_RULE_FIELDS) {
+        entry[key] = Object.prototype.hasOwnProperty.call(values, key) ? values[key] : null
+      }
+      list.push(entry)
+    }
+  }
+  return { errors, list }
+}
+
 function formFromConfig(config) {
   const c = config && typeof config === 'object' ? config : {}
   const next = {}
@@ -118,6 +236,7 @@ function formFromConfig(config) {
   next.protectTitles = Array.isArray(protect.titles) ? protect.titles.map(String).join('\n') : ''
   next.protectWorkspaces = Array.isArray(protect.workspaces) ? protect.workspaces.map(String).join('\n') : ''
   next.notifyWebhook = typeof c.notifyWebhook === 'string' ? c.notifyWebhook : ''
+  next.workspaceRules = workspaceRulesFromConfig(c)
   return next
 }
 
@@ -210,12 +329,17 @@ function validateForm(form) {
     }
   }
 
+  const ruleCheck = normalizeWorkspaceRules(form.workspaceRules)
+  for (const text of ruleCheck.errors) errors.push(text)
+  if (ruleCheck.errors.length === 0) patch.workspaceRules = ruleCheck.list
+
   const nextForm = {
     ...form,
     protectIds: ids.join('\n'),
     protectTitles: titles.join('\n'),
     protectWorkspaces: workspaces.join('\n'),
     notifyWebhook: hook,
+    workspaceRules: Array.isArray(form.workspaceRules) ? form.workspaceRules : [],
   }
   return { errors, patch, form: nextForm }
 }

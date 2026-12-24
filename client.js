@@ -145,13 +145,15 @@ function httpError(result) {
 
 async function getJson(path) {
   const result = await request(path, { method: 'GET' })
-  // 个别只读接口（候选/概况）需要读取 HTTP 200 的业务失败体里的 scanErrors；
-  // 只对这两个接口放行带 scanErrors 的 ok:false 响应，其他接口仍统一抛错。
+  // 个别只读接口（候选/概况/洞察）需要读取 HTTP 200 的业务失败体里的 scanErrors 或 blocked；
+  // 只对这些接口放行带 scanErrors（或 blocked:true）的 ok:false 响应，其他接口仍统一抛错。
   const data = result.data
   const readOnlyDiagnostic = path === '/stats' || path.indexOf('/candidates?') === 0
   const businessScanFailure = readOnlyDiagnostic && data.ok === false
     && Object.prototype.hasOwnProperty.call(data, 'scanErrors')
-  if (!result.httpOk || (data.ok !== true && !businessScanFailure)) {
+  const insightsBlocked = path.indexOf('/insights?') === 0 && data.ok === false
+    && (data.blocked === true || Object.prototype.hasOwnProperty.call(data, 'scanErrors'))
+  if (!result.httpOk || (data.ok !== true && !businessScanFailure && !insightsBlocked)) {
     throw new Error(httpError(result))
   }
   return data
@@ -271,6 +273,124 @@ function lineToArray(text) {
   return String(text || '').split('\n').map((s) => s.trim()).filter(Boolean)
 }
 
+// 工作区级规则覆盖：表单草稿里只保存文本（空串=继承全局），保存前统一归一化为 number|null。
+// never=true 仅禁止自动清理，手动删除仍可用；没有任何覆盖且 never=false 的工作区不写入。
+const WORKSPACE_RULE_FIELDS = [
+  ['graceHours', '归档宽限期（小时）'],
+  ['idleDays', '闲置天数'],
+  ['autoArchiveDays', '自动归档天数'],
+  ['keepRecent', '保留最近会话数'],
+  ['maxTotalMB', '会话总量上限（MB）'],
+]
+
+function workspaceRuleText(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
+}
+
+function workspaceRuleDraft(rule) {
+  const r = rule && typeof rule === 'object' && !Array.isArray(rule) ? rule : {}
+  const next = { path: typeof r.path === 'string' ? r.path.trim() : '', never: r.never === true }
+  for (const [key] of WORKSPACE_RULE_FIELDS) next[key] = workspaceRuleText(r[key])
+  return next
+}
+
+function workspaceRulesFromConfig(config) {
+  const c = config && typeof config === 'object' ? config : {}
+  const raw = Array.isArray(c.workspaceRules) ? c.workspaceRules : []
+  const seen = new Set()
+  const list = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || typeof item.path !== 'string') continue
+    const path = item.path.trim()
+    if (!path || seen.has(path)) continue
+    seen.add(path)
+    list.push({ ...workspaceRuleDraft(item), path })
+  }
+  return list
+}
+
+// 一行草稿是否为空规则：never 关闭且所有覆盖字段都是空串时，不视为一条规则。
+function isWorkspaceRuleDraftEmpty(rule) {
+  if (!rule || rule.never === true) return false
+  for (const [key] of WORKSPACE_RULE_FIELDS) {
+    if (String(rule[key] == null ? '' : rule[key]).trim() !== '') return false
+  }
+  return true
+}
+
+function normalizeWorkspaceRules(rules) {
+  const errors = []
+  const list = []
+  const raw = Array.isArray(rules) ? rules : []
+  const seen = new Set()
+  for (const rule of raw) {
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
+      errors.push('工作区规则格式不合法')
+      continue
+    }
+    const path = String(rule.path == null ? '' : rule.path).trim()
+    if (!path) {
+      errors.push('工作区规则缺少工作区路径')
+      continue
+    }
+    if (seen.has(path)) {
+      errors.push(`工作区规则存在重复的工作区：${path}`)
+      continue
+    }
+    seen.add(path)
+    const values = {}
+    let hasOverride = rule.never === true
+    for (const [key, label] of WORKSPACE_RULE_FIELDS) {
+      const prefix = `工作区规则「${path}」的${label}`
+      const rawValue = rule[key]
+      let value = null
+      if (rawValue === null || rawValue === undefined) {
+        value = null
+      } else if (typeof rawValue === 'number') {
+        if (!Number.isFinite(rawValue)) { errors.push(`${prefix}必须是有限数字`); continue }
+        value = rawValue
+      } else {
+        const text = String(rawValue).trim()
+        if (text === '') {
+          value = null
+        } else {
+          const parsed = Number(text)
+          if (!Number.isFinite(parsed)) { errors.push(`${prefix}必须是数字`); continue }
+          value = parsed
+        }
+      }
+      if (value === null) {
+        values[key] = null
+        continue
+      }
+      const [lo, hi, integer] = LIMITS[key] || [0, Infinity]
+      if (value < lo) {
+        errors.push(value < 0 ? `${prefix}不能为负数` : `${prefix}必须在 ${lo}～${hi} 之间`)
+        continue
+      }
+      if (value > hi) {
+        errors.push(`${prefix}必须在 ${lo}～${hi} 之间`)
+        continue
+      }
+      if (integer && !Number.isInteger(value)) {
+        errors.push(`${prefix}必须是整数`)
+        continue
+      }
+      values[key] = value
+      hasOverride = true
+    }
+    if (hasOverride) {
+      // 后端按整份替换保存；未覆盖的字段显式写 null，表示继承全局；字段顺序固定，便于比较/审计。
+      const entry = { path, never: rule.never === true }
+      for (const [key] of WORKSPACE_RULE_FIELDS) {
+        entry[key] = Object.prototype.hasOwnProperty.call(values, key) ? values[key] : null
+      }
+      list.push(entry)
+    }
+  }
+  return { errors, list }
+}
+
 function formFromConfig(config) {
   const c = config && typeof config === 'object' ? config : {}
   const next = {}
@@ -286,6 +406,7 @@ function formFromConfig(config) {
   next.protectTitles = Array.isArray(protect.titles) ? protect.titles.map(String).join('\n') : ''
   next.protectWorkspaces = Array.isArray(protect.workspaces) ? protect.workspaces.map(String).join('\n') : ''
   next.notifyWebhook = typeof c.notifyWebhook === 'string' ? c.notifyWebhook : ''
+  next.workspaceRules = workspaceRulesFromConfig(c)
   return next
 }
 
@@ -378,12 +499,17 @@ function validateForm(form) {
     }
   }
 
+  const ruleCheck = normalizeWorkspaceRules(form.workspaceRules)
+  for (const text of ruleCheck.errors) errors.push(text)
+  if (ruleCheck.errors.length === 0) patch.workspaceRules = ruleCheck.list
+
   const nextForm = {
     ...form,
     protectIds: ids.join('\n'),
     protectTitles: titles.join('\n'),
     protectWorkspaces: workspaces.join('\n'),
     notifyWebhook: hook,
+    workspaceRules: Array.isArray(form.workspaceRules) ? form.workspaceRules : [],
   }
   return { errors, patch, form: nextForm }
 }
@@ -1301,6 +1427,112 @@ const STYLE = `
       .aac-panel .aac-loading { display: flex; align-items: center; gap: 10px; color: var(--aac-muted); }
       .aac-panel.aac-panel--standalone { padding-top: 8px; }
 
+      /* 工作区规则：行卡片 + 开关 + 五个覆盖输入，全宽自适应、窄屏自动换行。 */
+      .aac-panel .aac-ws-rule-list { display: grid; gap: 10px; min-width: 0; }
+      .aac-panel .aac-ws-rule-group { display: grid; gap: 8px; min-width: 0; margin-top: 4px; }
+      .aac-panel .aac-ws-rule-group__title { color: var(--aac-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; line-height: 1.5; }
+      .aac-panel .aac-ws-rule {
+        display: grid;
+        gap: 10px;
+        min-width: 0;
+        padding: 12px;
+        border: 1px solid color-mix(in srgb, var(--aac-border) 82%, transparent);
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--aac-elevated) 34%, transparent);
+      }
+      .aac-panel .aac-ws-rule.is-set { border-color: color-mix(in srgb, var(--aac-accent) 40%, var(--aac-border)); }
+      .aac-panel .aac-ws-rule__head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+      .aac-panel .aac-ws-rule__copy { display: grid; gap: 3px; flex: 1 1 190px; min-width: 0; }
+      .aac-panel .aac-ws-rule__title { color: var(--aac-text); font-size: 13px; font-weight: 650; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
+      .aac-panel .aac-ws-rule__path { color: var(--aac-muted); font-family: var(--aac-mono); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word; }
+      .aac-panel .aac-ws-rule__meta { color: var(--aac-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+      .aac-panel .aac-ws-rule__switch { display: flex; align-items: center; gap: 8px; flex: none; min-width: 0; cursor: pointer; }
+      .aac-panel .aac-ws-rule__switch-label { color: var(--aac-muted); font-size: 12px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+      .aac-panel .aac-ws-rule__switch-label.is-on { color: var(--aac-danger); }
+      .aac-panel .aac-ws-rule__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px 10px; min-width: 0; }
+      .aac-panel .aac-ws-rule__field { display: grid; gap: 4px; min-width: 0; }
+      .aac-panel .aac-ws-rule__field-label { color: var(--aac-muted); font-size: 11px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+      .aac-panel input.aac-input.aac-ws-rule__input { width: 100%; height: 34px; padding: 0 9px; font-size: 12px; }
+      .aac-panel .aac-ws-rule__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+      .aac-panel .aac-ws-rule__foot .aac-hint { flex: 1 1 180px; min-width: 0; }
+      .aac-panel .aac-ws-rule-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+      .aac-panel .aac-ws-rule-actions .aac-btn { flex: none; }
+
+      /* 未来 7 天清理预测：纯 CSS 柱，点击某天展开明细。 */
+      .aac-panel .aac-forecast__days { display: grid; gap: 8px; min-width: 0; }
+      .aac-panel .aac-forecast__day { display: grid; gap: 6px; min-width: 0; }
+      .aac-panel .aac-forecast__day-btn {
+        display: grid;
+        gap: 7px;
+        width: 100%;
+        min-width: 0;
+        padding: 8px 10px;
+        border: 1px solid color-mix(in srgb, var(--aac-border) 82%, transparent);
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--aac-elevated) 30%, transparent);
+        color: var(--aac-text);
+        font: inherit;
+        text-align: left;
+      }
+      .aac-panel button.aac-forecast__day-btn { cursor: pointer; }
+      .aac-panel button.aac-forecast__day-btn:hover { border-color: color-mix(in srgb, var(--aac-accent) 42%, var(--aac-border)); background: color-mix(in srgb, var(--aac-accent-b) 6%, var(--aac-elevated)); }
+      .aac-panel button.aac-forecast__day-btn:focus-visible { outline: 3px solid var(--aac-focus); outline-offset: 2px; }
+      .aac-panel .aac-forecast__day.is-open .aac-forecast__day-btn { border-color: color-mix(in srgb, var(--aac-accent) 52%, var(--aac-border)); }
+      .aac-panel .aac-forecast__day-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+      .aac-panel .aac-forecast__label { color: var(--aac-text); font-size: 12px; font-weight: 650; line-height: 1.5; min-width: 2.5em; }
+      .aac-panel .aac-forecast__count { color: var(--aac-muted); font-size: 12px; line-height: 1.5; }
+      .aac-panel .aac-forecast__bytes { color: var(--aac-accent); font-family: var(--aac-mono); font-size: 12px; line-height: 1.5; margin-left: auto; font-variant-numeric: tabular-nums; }
+      .aac-panel .aac-forecast__track { display: block; height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--aac-border) 55%, transparent); overflow: hidden; }
+      .aac-panel .aac-forecast__fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--aac-accent-a), var(--aac-accent-b)); transition: width 0.25s ease; }
+      .aac-panel .aac-forecast__day.is-empty .aac-forecast__fill { background: color-mix(in srgb, var(--aac-muted) 45%, transparent); }
+      .aac-panel .aac-forecast__items {
+        display: grid;
+        gap: 6px;
+        margin: 0 0 2px 10px;
+        padding: 8px 10px;
+        border-left: 2px solid color-mix(in srgb, var(--aac-accent) 55%, var(--aac-border));
+        border-radius: 0 10px 10px 0;
+        background: color-mix(in srgb, var(--aac-code-bg) 55%, transparent);
+        min-width: 0;
+      }
+      .aac-panel .aac-forecast__item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; color: var(--aac-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+      .aac-panel .aac-forecast__reason { color: var(--aac-text); font-weight: 600; }
+      .aac-panel .aac-forecast__where { flex: 1 1 120px; min-width: 0; font-family: var(--aac-mono); font-size: 11px; overflow-wrap: anywhere; word-break: break-word; }
+      .aac-panel .aac-forecast__item .aac-forecast__size { margin-left: auto; color: var(--aac-muted); font-family: var(--aac-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+      /* 占用与趋势：总量、内联 SVG 折线、工作区排行条。 */
+      .aac-panel .aac-trend__body { display: grid; gap: 14px; min-width: 0; }
+      .aac-panel .aac-trend__total { display: grid; gap: 2px; min-width: 0; }
+      .aac-panel .aac-trend__total-label { color: var(--aac-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; line-height: 1.5; }
+      .aac-panel .aac-trend__total-value { color: var(--aac-text); font-size: 24px; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+      .aac-panel .aac-trend__total-hint { color: var(--aac-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+      .aac-panel .aac-trend__chart-wrap {
+        display: grid;
+        gap: 6px;
+        min-width: 0;
+        padding: 10px 10px 8px;
+        border: 1px solid color-mix(in srgb, var(--aac-border) 82%, transparent);
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--aac-elevated) 30%, transparent);
+      }
+      .aac-panel .aac-trend__chart { display: block; width: 100%; height: 88px; overflow: visible; }
+      .aac-panel .aac-trend__line { fill: none; stroke: var(--aac-accent); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+      .aac-panel .aac-trend__gap-line { stroke: color-mix(in srgb, var(--aac-border) 65%, transparent); stroke-width: 1; vector-effect: non-scaling-stroke; }
+      .aac-panel .aac-trend__dot { fill: var(--aac-accent); }
+      .aac-panel .aac-trend__axis { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; color: var(--aac-muted); font-size: 11px; line-height: 1.5; min-width: 0; overflow-wrap: anywhere; }
+      .aac-panel .aac-trend__need-more { color: var(--aac-muted); font-size: 11px; line-height: 1.55; padding-top: 2px; }
+      .aac-panel .aac-rank { display: grid; gap: 10px; min-width: 0; }
+      .aac-panel .aac-rank__title-row { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+      .aac-panel .aac-rank__heading { color: var(--aac-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; line-height: 1.5; }
+      .aac-panel .aac-rank__row { display: grid; gap: 5px; min-width: 0; }
+      .aac-panel .aac-rank__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; min-width: 0; }
+      .aac-panel .aac-rank__name { color: var(--aac-text); font-size: 12px; font-weight: 650; line-height: 1.5; flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+      .aac-panel .aac-rank__size { color: var(--aac-accent); font-family: var(--aac-mono); font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+      .aac-panel .aac-rank__pct { color: var(--aac-muted); font-family: var(--aac-mono); font-size: 11px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+      .aac-panel .aac-rank__track { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--aac-border) 50%, transparent); overflow: hidden; }
+      .aac-panel .aac-rank__fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--aac-accent-a), var(--aac-accent-b)); }
+      .aac-panel .aac-rank__meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--aac-muted); font-size: 11px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere; }
+
       .aac-panel button.aac-btn:focus-visible,
       .aac-panel button.aac-step:focus-visible,
       .aac-panel input.aac-switch:focus-visible,
@@ -1338,6 +1570,11 @@ const STYLE = `
         .aac-panel .aac-result-grid { grid-template-columns: minmax(0, 1fr); }
         .aac-panel .aac-card, .aac-panel .aac-rule-group, .aac-panel .aac-action-group { padding: 14px; }
         .aac-panel .aac-actions .aac-btn, .aac-panel .aac-trash-item__actions .aac-btn { flex: 1 1 auto; }
+        .aac-panel .aac-ws-rule { padding: 10px; }
+        .aac-panel .aac-ws-rule__grid { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+        .aac-panel .aac-ws-rule-actions .aac-btn { flex: 1 1 auto; }
+        .aac-panel .aac-rank__name { flex-basis: 100%; }
+        .aac-panel .aac-forecast__items { margin-left: 4px; padding: 8px; }
       }
       @media (prefers-reduced-motion: reduce) {
         .aac-panel *, .aac-panel *::before, .aac-panel *::after {
@@ -1479,12 +1716,14 @@ function useCleanerController() {
   const [stats, setStats] = React.useState({ loading: true, error: '', scanErrors: [], data: null })
   const [history, setHistory] = React.useState({ loading: true, error: '', data: null })
   const [cands, setCands] = React.useState({ loading: true, error: '', scanErrors: [], data: null, total: null })
+  // 洞察（工作区占用/趋势/未来 7 天预测）：独立通道，失败只影响洞察卡片，不触碰其他状态。
+  const [insights, setInsights] = React.useState({ loading: true, error: '', data: null, blocked: false, warnings: [], scanErrors: [] })
 
   const formRef = React.useRef(null)
   const savedFormRef = React.useRef(null)
   const busyRef = React.useRef(null)
   // 每个读取通道独立递增；旧响应到达时发现编号已变就直接丢弃。
-  const seq = React.useRef({ state: 0, trash: 0, stats: 0, history: 0, cands: 0 })
+  const seq = React.useRef({ state: 0, trash: 0, stats: 0, history: 0, cands: 0, insights: 0 })
   const anyBusy = busy !== null
   // 同步记录忙碌状态，避免同一渲染帧里的旧回调在 React 重渲染前绕过禁用态。
   const setBusy = (value) => {
@@ -1586,6 +1825,31 @@ function useCleanerController() {
     }
   }
 
+  // /insights 是只读估算：失败/blocked 时保留上一次成功的数据但把错误显式暴露给洞察卡片。
+  const loadInsights = async () => {
+    const mine = ++seq.current.insights
+    setInsights((prev) => ({ ...prev, loading: true, error: '' }))
+    try {
+      const j = await getJson('/insights?days=7')
+      if (mine !== seq.current.insights) return
+      if (!j || j.ok === false) {
+        setInsights((prev) => ({
+          ...prev,
+          loading: false,
+          error: scanFailureMessage(j || {}, '服务端未能返回洞察数据'),
+          blocked: !!(j && j.blocked),
+          warnings: Array.isArray(j && j.warnings) ? j.warnings.map(String) : [],
+          scanErrors: normalizeScanErrors(j && j.scanErrors),
+        }))
+        return
+      }
+      setInsights({ loading: false, error: '', data: j, blocked: false, warnings: Array.isArray(j.warnings) ? j.warnings.map(String) : [], scanErrors: [] })
+    } catch (error) {
+      if (mine !== seq.current.insights) return
+      setInsights((prev) => ({ ...prev, loading: false, error: errText(error), blocked: false, scanErrors: [] }))
+    }
+  }
+
   // /candidates 的 items 只返回当前排序的前 100 条；新后端用 allIds 给出全部当前合格 id。
   // 有 allIds 时按全量 id 对账（隐藏仍合格的勾选保留，失效/被外部清理的移除）；
   // 旧后端缺 allIds 时，只有确认返回列表完整（items.length === total）才裁剪。
@@ -1658,7 +1922,7 @@ function useCleanerController() {
       if (mine !== seq.current.state) return
       applyServerState(j, false)
       // /state 成功后必须并行重拉全部动态卡片，不能用旧缓存或空数组代替。
-      await Promise.all([loadTrash(), loadStats(), loadHistory(), loadCands()])
+      await Promise.all([loadTrash(), loadStats(), loadHistory(), loadCands(), loadInsights()])
     } catch (error) {
       if (mine !== seq.current.state) return
       setState((prev) => ({ ...prev, loading: false, error: errText(error) }))
@@ -1683,7 +1947,7 @@ function useCleanerController() {
         setState((prev) => ({ ...prev, error: '刷新摘要失败：' + errText(error) }))
       }
     })()
-    await Promise.all([loadTrash(), loadStats(), loadHistory(), loadCands(), summaryTask])
+    await Promise.all([loadTrash(), loadStats(), loadHistory(), loadCands(), loadInsights(), summaryTask])
   }
 
   const updateForm = (updater) => {
@@ -1693,6 +1957,32 @@ function useCleanerController() {
       const base = prev || {}
       return typeof updater === 'function' ? updater(base) : { ...base, ...updater }
     })
+  }
+
+  // 工作区规则编辑：把改动写进 form.workspaceRules 草稿（组件只读草稿，不在 render 里重置输入）。
+  // 某行变成空规则（never=false 且全部覆盖为空串）时立即从草稿移除；保存前由 validateForm 统一归一化。
+  const updateWorkspaceRule = (path, patch) => {
+    const target = String(path == null ? '' : path)
+    if (!target) return
+    updateForm((prev) => {
+      const list = Array.isArray(prev.workspaceRules) ? prev.workspaceRules : []
+      let found = false
+      const next = list.map((rule) => {
+        if (!rule || rule.path !== target) return rule
+        found = true
+        return { ...rule, ...(patch && typeof patch === 'object' ? patch : {}) }
+      })
+      if (!found) next.push({ ...workspaceRuleDraft({ path: target }), ...(patch && typeof patch === 'object' ? patch : {}) })
+      return { ...prev, workspaceRules: next.filter((rule) => !isWorkspaceRuleDraftEmpty(rule)) }
+    })
+  }
+
+  const removeWorkspaceRule = (path) => {
+    const target = String(path == null ? '' : path)
+    updateForm((prev) => ({
+      ...prev,
+      workspaceRules: (Array.isArray(prev.workspaceRules) ? prev.workspaceRules : []).filter((rule) => !rule || rule.path !== target),
+    }))
   }
 
   const discardChanges = () => {
@@ -1730,7 +2020,13 @@ function useCleanerController() {
       // 后续危险操作提示都以服务端确认值为准，避免把前端提交值当成已生效配置。
       // 旧后端没有 saved 时退回使用刚提交并校验过的 checked.patch。
       const savedPatch = j.saved && typeof j.saved === 'object' && !Array.isArray(j.saved) ? j.saved : null
-      const acceptedPatch = savedPatch || checked.patch
+      // 旧后端的 saved 回执可能不含 workspaceRules（新增字段），此时沿用刚提交并校验过的规则，
+      // 避免把本地规则基线错误清空；新后端回传了 workspaceRules 时以服务端确认值为准。
+      const acceptedPatch = savedPatch
+        ? (Array.isArray(savedPatch.workspaceRules)
+            ? savedPatch
+            : { ...savedPatch, workspaceRules: Array.isArray(checked.patch.workspaceRules) ? checked.patch.workspaceRules : [] })
+        : checked.patch
       const baseConfig = state.config && typeof state.config === 'object' ? state.config : {}
       const nextConfig = { ...baseConfig, ...acceptedPatch }
       const nextForm = formFromConfig(nextConfig)
@@ -1776,6 +2072,8 @@ function useCleanerController() {
       } else {
         setStatus({ tone: 'warn', text: '配置已保存，但暂时没有读到刷新后的服务端配置；当前显示刚保存的值，稍后可重试读取。' })
       }
+      // 保存成功后规则/预测/占用可能已变化：异步重拉洞察，不阻塞保存状态收尾，也不影响保存结果。
+      loadInsights()
     } catch (error) {
       setStatus({ tone: 'error', text: `保存失败：${errText(error)}` })
     } finally {
@@ -2349,13 +2647,14 @@ function useCleanerController() {
 
   return {
     state, form, savedForm, status, fieldErrors, busy, confirm, logs, details, reasons, resultMeta, summary,
-    picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands, formEpoch,
+    picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands, formEpoch, insights,
     dirty, anyBusy, savedTrashDays, selectedIds, confirmRun, confirmDelete, confirmEmpty, formLocked,
-    refreshAll, loadTrash, loadStats, loadHistory, loadCands, refreshAfterAction,
+    refreshAll, loadTrash, loadStats, loadHistory, loadCands, loadInsights, refreshAfterAction,
     updateForm, discardChanges, save, doClean, doDelete, doRestore, doPurgeOne, doPurgeAll, doNotifyTest, doFix,
     onRunClick, onDeleteClick, onRestoreClick, onPurgeOneClick, onEmptyTrashClick,
     dismissConfirm, toggleCandidate, toggleShowAllCands, toggleShowAllTrash, changeCandSort,
     preview, refreshCands, refreshStats, applyObserveMode, resultActionLabel,
+    updateWorkspaceRule, removeWorkspaceRule,
   }
 }
 
@@ -2593,6 +2892,144 @@ function RulesCard({ ctrl }) {
       RULE_GROUPS.map((group) => h(RuleGroup, { key: group.id, ctrl, group }))))
 }
 
+// 工作区级规则的输入定义（仅展示用；校验/归一化在 form-model.js 的 normalizeWorkspaceRules）。
+const WORKSPACE_RULE_INPUTS = [
+  { key: 'graceHours', label: '归档宽限期（小时）', integer: false },
+  { key: 'idleDays', label: '闲置天数', integer: false },
+  { key: 'autoArchiveDays', label: '自动归档天数', integer: true },
+  { key: 'keepRecent', label: '保留最近会话数', integer: true },
+  { key: 'maxTotalMB', label: '会话总量上限（MB）', integer: false },
+]
+
+function workspaceRuleName(ws, fallbackPath) {
+  const path = ws && typeof ws.path === 'string' ? ws.path : String(fallbackPath || '')
+  const title = ws && typeof ws.title === 'string' && ws.title.trim() ? ws.title.trim() : ''
+  return { path, title: title || path }
+}
+
+// 单行工作区规则：所有输入值都来自 ctrl.form.workspaceRules 里的文本草稿，组件自身不保存输入副本，
+// 因此父级任何状态变化触发的重渲染都不会重置正在输入的内容。
+function WorkspaceRuleRow({ ctrl, ws, rule, locked }) {
+  const name = workspaceRuleName(ws, rule && rule.path)
+  const path = name.path
+  const never = !!(rule && rule.never === true)
+  const active = !!rule
+  return h('div', { className: 'aac-ws-rule' + (active ? ' is-set' : '') },
+    h('div', { className: 'aac-ws-rule__head' },
+      h('div', { className: 'aac-ws-rule__copy' },
+        h('div', { className: 'aac-ws-rule__title', title: name.title }, name.title),
+        h('div', { className: 'aac-ws-rule__path', title: path }, path),
+        ws
+          ? h('div', { className: 'aac-ws-rule__meta' },
+              `会话 ${Number(ws.sessions) || 0} 个 · 占用 ${fmtSize(ws.bytes)} · 可清理估算 ${fmtSize(ws.cleanableBytes)}`)
+          : h('div', { className: 'aac-ws-rule__meta' }, '当前工作区列表里没有它，但已保存的规则仍会显示并随配置一起保存。')),
+      h('label', { className: 'aac-ws-rule__switch' },
+        h('input', {
+          type: 'checkbox',
+          role: 'switch',
+          className: 'aac-switch',
+          'aria-checked': never,
+          'aria-label': `${name.title}：永不自动清理`,
+          checked: never,
+          disabled: locked,
+          onChange: (event) => ctrl.updateWorkspaceRule(path, { never: event.target.checked }),
+        }),
+        h('span', { className: 'aac-ws-rule__switch-label' + (never ? ' is-on' : '') }, '永不自动清理'))),
+    h('div', { className: 'aac-ws-rule__grid' },
+      WORKSPACE_RULE_INPUTS.map((def) => {
+        const text = rule && rule[def.key] != null ? String(rule[def.key]) : ''
+        return h('label', { className: 'aac-ws-rule__field', key: def.key },
+          h('span', { className: 'aac-ws-rule__field-label' }, def.label),
+          h('input', {
+            type: 'text',
+            inputMode: def.integer ? 'numeric' : 'decimal',
+            autoComplete: 'off',
+            spellCheck: false,
+            className: 'aac-input aac-ws-rule__input',
+            placeholder: '继承全局',
+            'aria-label': `${name.title}：${def.label}`,
+            disabled: locked,
+            value: text,
+            onChange: (event) => ctrl.updateWorkspaceRule(path, { [def.key]: event.target.value }),
+          }))
+      })),
+    active
+      ? h('div', { className: 'aac-ws-rule__foot' },
+          h('span', { className: 'aac-hint' }, never ? '永不自动清理：仅禁止自动清理，手动删除仍可用。' : '留空的字段继承全局规则；全部留空且关闭开关即移除这条规则。'),
+          h(Button, {
+            tone: 'ghost',
+            className: 'aac-ws-rule__remove',
+            disabled: locked,
+            'aria-label': `移除 ${name.title} 的工作区规则`,
+            onClick: () => ctrl.removeWorkspaceRule(path),
+          }, '移除规则'))
+      : null)
+}
+
+function WorkspaceRulesCard({ ctrl }) {
+  const ins = ctrl.insights || {}
+  const draft = Array.isArray(ctrl.form.workspaceRules) ? ctrl.form.workspaceRules : []
+  const draftByPath = {}
+  for (const rule of draft) {
+    if (rule && typeof rule.path === 'string' && rule.path) draftByPath[rule.path] = rule
+  }
+  // 工作区列表以最近一次成功的洞察为准；读取失败时仍保留上一次成功列表（错误在卡片内单独提示）。
+  const insightsData = ins.data && ins.data.ok !== false ? ins.data : null
+  const listed = []
+  const listedPaths = {}
+  if (insightsData && Array.isArray(insightsData.workspaces)) {
+    for (const ws of insightsData.workspaces) {
+      if (!ws || typeof ws.path !== 'string' || !ws.path || listedPaths[ws.path]) continue
+      listedPaths[ws.path] = true
+      listed.push(ws)
+    }
+  }
+  const extraRules = draft.filter((rule) => rule && rule.path && !listedPaths[rule.path])
+  const locked = ctrl.anyBusy || ctrl.formLocked
+  return h(Card, { className: 'aac-workspace-rules' },
+    h(SectionHeader, {
+      eyebrow: 'WORKSPACE RULES',
+      title: '工作区规则',
+      description: '按工作区覆盖全局规则；数字留空即继承全局，保存时只提交有覆盖的工作区。',
+    }),
+    ins.error ? h(RetryCallout, {
+      message: `读取工作区/洞察失败：${ins.error}。下方已保存的规则仍可编辑，其余卡片不受影响。`,
+      onRetry: () => ctrl.loadInsights(),
+      retryLabel: '重试读取洞察',
+      disabled: locked,
+    }) : null,
+    insightWarnings(ins).length > 0 ? h(Callout, { tone: 'warn', role: 'status' },
+      ...insightWarnings(ins).map((line, index) => h('div', { key: index }, '• ' + line))) : null,
+    ins.loading && !insightsData ? h('p', { className: 'aac-hint', role: 'status' }, '正在读取工作区列表…') : null,
+    ins.loading && insightsData ? h('p', { className: 'aac-hint' }, '正在刷新工作区列表…') : null,
+    listed.length === 0 && extraRules.length === 0 && !ins.loading && !ins.error
+      ? h(EmptyState, null, '还没有发现工作区；配置生效并扫描后这里会列出可设规则的工作区。')
+      : null,
+    listed.length > 0
+      ? h('div', { className: 'aac-ws-rule-list' },
+          listed.map((ws) => h(WorkspaceRuleRow, {
+            key: ws.path, ctrl, ws, rule: draftByPath[ws.path] || null, locked,
+          })))
+      : null,
+    extraRules.length > 0
+      ? h('div', { className: 'aac-ws-rule-group' },
+          h('div', { className: 'aac-ws-rule-group__title' }, '已配置、但不在当前工作区列表中的规则'),
+          h('div', { className: 'aac-ws-rule-list' },
+            extraRules.map((rule) => h(WorkspaceRuleRow, {
+              key: rule.path, ctrl, ws: null, rule, locked,
+            }))))
+      : null,
+    h('div', { className: 'aac-ws-rule-actions' },
+      h(Button, {
+        tone: 'primary',
+        disabled: locked || !ctrl.dirty,
+        onClick: () => ctrl.save(),
+      }, ctrl.busy === 'save' ? '保存中…' : '保存工作区规则'),
+      h('span', { className: 'aac-hint' }, ctrl.dirty
+        ? '工作区规则与全局配置一起保存；没有覆盖的工作区不会写入。'
+        : '切换「永不自动清理」或填写任一数字即可为工作区建立覆盖；「永不自动清理」只禁止自动清理，手动删除仍可用。')))
+}
+
 function ProtectionCard({ ctrl }) {
   const form = ctrl.form
   const areas = [
@@ -2770,6 +3207,238 @@ function OverviewCard({ ctrl }) {
       Number(statsData.invalidTrashItems) > 0 ? h(Callout, { tone: 'warn' },
         `其中损坏的隔离区条目 ${Number(statsData.invalidTrashItems)} 个（不可恢复，可永久删除）。`) : null) : null,
     !statsData && !ctrl.stats.loading && !ctrl.stats.error ? h(EmptyState, null, '暂无概况数据。') : null)
+}
+
+function insightNumber(value) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 0
+}
+
+// 洞察卡片的告警行：warnings 与 scanErrors 合并去重；没有时返回空数组。
+function insightWarnings(ins) {
+  const lines = []
+  const push = (value) => {
+    const text = typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim()
+    if (text && lines.indexOf(text) === -1) lines.push(text)
+  }
+  if (ins && Array.isArray(ins.scanErrors)) for (const line of ins.scanErrors) push(line)
+  if (ins && Array.isArray(ins.warnings)) for (const line of ins.warnings) push(line)
+  return lines
+}
+
+function ForecastItemRow({ item }) {
+  const rawReason = item && item.reason != null ? String(item.reason) : ''
+  const reason = rawReason ? (REASON_LABELS[rawReason] || rawReason) : '—'
+  const workspaceText = item && item.workspace != null ? String(item.workspace).trim() : ''
+  const id = item && item.id != null ? String(item.id) : ''
+  const where = workspaceText || (id ? id.slice(0, 8) : '—')
+  const whereTitle = item && item.workspacePath ? String(item.workspacePath) : (workspaceText || id)
+  return h('div', { className: 'aac-forecast__item' },
+    h('span', { className: 'aac-forecast__reason' }, reason),
+    h('span', { className: 'aac-forecast__where', title: whereTitle }, where),
+    h('span', { className: 'aac-forecast__size' }, fmtSize(insightNumber(item && item.size))))
+}
+
+// 未来 7 天清理预测：总量只做保守估算展示，不参与任何实际清理判断。
+function ForecastCard({ ctrl }) {
+  const ins = ctrl.insights || {}
+  const [openKey, setOpenKey] = React.useState(null)
+  // 出错/blocked 时不显示旧的预测结果，避免把过期估算当成当前预测；其他卡片各自读自己的状态，不受影响。
+  const data = ins.error ? null : (ins.data && ins.data.ok !== false ? ins.data : null)
+  const forecast = data && Array.isArray(data.forecast)
+    ? data.forecast.filter((day) => day && typeof day === 'object')
+    : []
+  const dayMetrics = forecast.map((day, index) => {
+    const bytes = Math.max(0, insightNumber(day.bytes))
+    const count = Math.max(0, insightNumber(day.count))
+    const items = Array.isArray(day.items) ? day.items.filter((item) => item && typeof item === 'object') : []
+    return {
+      key: `${day.date || day.label || 'day'}-${index}`,
+      label: String(day.label || day.date || '—'),
+      date: String(day.date || ''),
+      count, bytes, items,
+    }
+  })
+  const totalCount = dayMetrics.reduce((sum, day) => sum + day.count, 0)
+  const totalBytes = dayMetrics.reduce((sum, day) => sum + day.bytes, 0)
+  const maxBytes = dayMetrics.reduce((max, day) => Math.max(max, day.bytes), 0)
+  const warnings = insightWarnings(ins)
+  const generated = data && Number.isFinite(Number(data.generatedAt)) ? fmtWhen(Number(data.generatedAt)) : ''
+  return h(Card, { className: 'aac-forecast' },
+    h(SectionHeader, {
+      eyebrow: 'FORECAST',
+      title: '未来 7 天清理预测',
+      description: '按当前规则估算，不含未来新写入/执行窗口/单轮上限',
+      actions: generated ? h('span', { className: 'aac-hint' }, `生成于 ${generated}`) : null,
+    }),
+    ins.error ? h(RetryCallout, {
+      message: `读取清理预测失败：${ins.error}`,
+      onRetry: () => ctrl.loadInsights(),
+      retryLabel: '重试读取洞察',
+      disabled: !!ctrl.anyBusy,
+    }) : null,
+    !ins.error && warnings.length > 0 ? h(Callout, { tone: 'warn', role: 'status' },
+      ...warnings.map((line, index) => h('div', { key: index }, '• ' + line))) : null,
+    !ins.error && !data && ins.loading ? h('p', { className: 'aac-hint', role: 'status' }, '正在估算未来 7 天清理预测…') : null,
+    !ins.error && data && ins.loading ? h('p', { className: 'aac-hint' }, '正在刷新清理预测…') : null,
+    !ins.error && data
+      ? (forecast.length === 0 || (totalCount === 0 && totalBytes === 0)
+          ? h(EmptyState, null, '未来7天无到期会话')
+          : h('div', { className: 'aac-forecast__days' },
+              dayMetrics.map((day) => {
+                const open = openKey === day.key && day.items.length > 0
+                const interactive = day.items.length > 0
+                const width = maxBytes > 0 ? Math.max(0, Math.min(100, (day.bytes / maxBytes) * 100)) : 0
+                const toggle = () => setOpenKey((prev) => (prev === day.key ? null : day.key))
+                const bar = [
+                  h('span', { className: 'aac-forecast__day-head', key: 'head' },
+                    h('span', { className: 'aac-forecast__label' }, day.label),
+                    h('span', { className: 'aac-forecast__count' }, `${day.count} 个`),
+                    h('span', { className: 'aac-forecast__bytes' }, fmtSize(day.bytes))),
+                  h('span', { className: 'aac-forecast__track', key: 'track', 'aria-hidden': 'true' },
+                    h('span', { className: 'aac-forecast__fill', style: { width: width.toFixed(1) + '%' } })),
+                ]
+                return h('div', {
+                  className: 'aac-forecast__day' + (open ? ' is-open' : '') + (interactive ? ' is-clickable' : ' is-empty'),
+                  key: day.key,
+                },
+                  interactive
+                    ? h('button', {
+                        type: 'button',
+                        className: 'aac-forecast__day-btn',
+                        'aria-expanded': open,
+                        'aria-label': `${day.label}：${day.count} 个到期会话，共 ${fmtSize(day.bytes)}，${open ? '收起' : '展开'}明细`,
+                        title: open ? '点击收起明细' : '点击查看明细',
+                        onClick: toggle,
+                      }, ...bar)
+                    : h('div', { className: 'aac-forecast__day-btn' }, ...bar),
+                  open
+                    ? h('div', { className: 'aac-forecast__items' },
+                        day.items.map((item, index) => h(ForecastItemRow, {
+                          key: `${item.id || 'item'}-${index}`, item,
+                        })))
+                    : null)
+              })))
+      : null,
+    !ins.error && !data && !ins.loading ? h(EmptyState, null, '暂无清理预测数据。') : null)
+}
+
+// 占用与趋势：总量、最近样本折线（纯内联 SVG，0/1 个样本都安全）与工作区占用排行。
+function TrendCard({ ctrl }) {
+  const ins = ctrl.insights || {}
+  const raw = ins.data && ins.data.ok !== false ? ins.data : null
+  const data = ins.error ? null : raw
+  const totals = data && data.totals && typeof data.totals === 'object' ? data.totals : {}
+  const totalBytes = Math.max(0, insightNumber(totals.bytes))
+  const sessions = Math.max(0, insightNumber(totals.sessions))
+  const archived = Math.max(0, insightNumber(totals.archived))
+  const cleanableBytes = Math.max(0, insightNumber(totals.cleanableBytes))
+  const workspaces = data && Array.isArray(data.workspaces)
+    ? data.workspaces.filter((ws) => ws && typeof ws === 'object')
+    : []
+  const wsCount = data
+    ? (Array.isArray(data.workspaces) ? data.workspaces.length : Math.max(0, insightNumber(totals.workspaces)))
+    : 0
+  const ranking = workspaces.map((ws, index) => {
+    const name = workspaceRuleName(ws, ws.path)
+    const bytes = Math.max(0, insightNumber(ws.bytes))
+    return {
+      key: `${name.path || 'ws'}-${index}`,
+      title: name.title,
+      path: name.path,
+      bytes,
+      sessions: Math.max(0, insightNumber(ws.sessions)),
+      archived: Math.max(0, insightNumber(ws.archivedSessions)),
+      cleanable: Math.max(0, insightNumber(ws.cleanableBytes)),
+      pct: totalBytes > 0 ? Math.max(0, Math.min(100, (bytes / totalBytes) * 100)) : 0,
+    }
+  }).sort((a, b) => b.bytes - a.bytes)
+  const samples = (data && Array.isArray(data.history) ? data.history : [])
+    .filter((s) => s && typeof s === 'object' && Number.isFinite(Number(s.at)) && Number.isFinite(Number(s.totalBytes)))
+    .slice(-24)
+    .map((s) => ({ at: Number(s.at), day: s.day ? String(s.day) : '', bytes: Math.max(0, Number(s.totalBytes)) }))
+  const maxSample = samples.reduce((max, s) => Math.max(max, s.bytes), 0)
+  const plotW = 300
+  const plotH = 80
+  const yTop = 8
+  const yBottom = 70
+  const points = samples.map((s, index) => {
+    const x = samples.length === 1 ? plotW / 2 : (index / (samples.length - 1)) * plotW
+    const y = maxSample > 0 ? yBottom - (s.bytes / maxSample) * (yBottom - yTop) : yBottom
+    return { x: Number(x.toFixed(2)), y: Number(y.toFixed(2)), bytes: s.bytes, at: s.at, day: s.day }
+  })
+  const latest = samples.length > 0 ? samples[samples.length - 1] : null
+  const warnings = insightWarnings(ins)
+  return h(Card, { className: 'aac-trend' },
+    h(SectionHeader, {
+      eyebrow: 'STORAGE & TREND',
+      title: '占用与趋势',
+      description: '总量、最近真实清理轮次的样本，以及各工作区占用排行与可清理估算。',
+      actions: h(Button, {
+        tone: 'ghost',
+        disabled: !!ctrl.anyBusy || !!ins.loading,
+        onClick: () => ctrl.loadInsights(),
+      }, ins.loading ? '刷新中…' : '刷新洞察'),
+    }),
+    ins.error ? h(RetryCallout, {
+      message: `读取占用与趋势失败：${ins.error}`,
+      onRetry: () => ctrl.loadInsights(),
+      retryLabel: '重试读取洞察',
+      disabled: !!ctrl.anyBusy,
+    }) : null,
+    !ins.error && warnings.length > 0 ? h(Callout, { tone: 'warn', role: 'status' },
+      ...warnings.map((line, index) => h('div', { key: index }, '• ' + line))) : null,
+    !ins.error && !data && ins.loading ? h('p', { className: 'aac-hint', role: 'status' }, '正在读取占用与趋势…') : null,
+    !ins.error && data && ins.loading ? h('p', { className: 'aac-hint' }, '正在刷新占用与趋势…') : null,
+    !ins.error && data
+      ? h('div', { className: 'aac-trend__body' },
+          h('div', { className: 'aac-trend__total' },
+            h('div', { className: 'aac-trend__total-label' }, '总量 totalBytes'),
+            h('div', { className: 'aac-trend__total-value' }, fmtSize(totalBytes)),
+            h('div', { className: 'aac-trend__total-hint' },
+              `会话 ${sessions} 个 · 已归档 ${archived} 个 · 工作区 ${wsCount} 个 · 可清理估算 ${fmtSize(cleanableBytes)}`)),
+          h('div', { className: 'aac-trend__chart-wrap' },
+            samples.length > 0
+              ? h('svg', {
+                  className: 'aac-trend__chart',
+                  viewBox: `0 0 ${plotW} ${plotH}`,
+                  preserveAspectRatio: 'none',
+                  role: 'img',
+                  'aria-label': `占用趋势：${samples.length} 个样本，最新 ${fmtSize(latest.bytes)}`,
+                },
+                h('line', { className: 'aac-trend__gap-line', x1: 0, y1: yBottom, x2: plotW, y2: yBottom }),
+                points.length > 1
+                  ? h('polyline', { className: 'aac-trend__line', points: points.map((p) => `${p.x},${p.y}`).join(' ') })
+                  : null,
+                points.length === 1
+                  ? h('circle', { className: 'aac-trend__dot', cx: points[0].x, cy: points[0].y, r: 3.4 })
+                  : h('circle', { className: 'aac-trend__dot', cx: points[points.length - 1].x, cy: points[points.length - 1].y, r: 2.8 }))
+              : h('div', { className: 'aac-hint' }, '暂无历史样本，第一次真实清理后开始记录趋势。'),
+            h('div', { className: 'aac-trend__axis' },
+              h('span', null, samples.length > 0 ? `最近 ${samples.length} 个样本` : '历史样本 0 个'),
+              h('span', null, latest ? `最新 ${latest.day || fmtWhen(latest.at)} · ${fmtSize(latest.bytes)}` : '—')),
+            samples.length <= 1
+              ? h('div', { className: 'aac-trend__need-more' }, '还需更多真实清理轮次')
+              : null),
+          h('div', { className: 'aac-rank' },
+            h('div', { className: 'aac-rank__title-row' },
+              h('span', { className: 'aac-rank__heading' }, '工作区占用排行'),
+              h('span', { className: 'aac-hint' }, `共 ${ranking.length} 个工作区，按占用从高到低`)),
+            ranking.length === 0
+              ? h(EmptyState, null, '还没有工作区占用数据。')
+              : ranking.map((row) => h('div', { className: 'aac-rank__row', key: row.key },
+                  h('div', { className: 'aac-rank__head' },
+                    h('span', { className: 'aac-rank__name', title: row.path }, row.title),
+                    h('span', { className: 'aac-rank__size' }, fmtSize(row.bytes)),
+                    h('span', { className: 'aac-rank__pct' }, row.pct.toFixed(1) + '%')),
+                  h('div', { className: 'aac-rank__track', 'aria-hidden': 'true' },
+                    h('div', { className: 'aac-rank__fill', style: { width: row.pct.toFixed(1) + '%' } })),
+                  h('div', { className: 'aac-rank__meta' },
+                    h('span', null, `会话 ${row.sessions} 个`),
+                    h('span', null, `可清理估算 ${fmtSize(row.cleanable)}`),
+                    h('span', null, `已归档 ${row.archived} 个`))))))
+      : null,
+    !ins.error && !data && !ins.loading ? h(EmptyState, null, '暂无占用与趋势数据。') : null)
 }
 
 function HistoryCard({ ctrl }) {
@@ -2973,11 +3642,14 @@ function SettingsView() {
     h('div', { className: 'aac-dashboard' },
       h('div', { className: 'aac-column' },
         h(RulesCard, { ctrl }),
+        h(WorkspaceRulesCard, { ctrl }),
         h(ProtectionCard, { ctrl }),
         h(OperationsCard, { ctrl })),
       h('div', { className: 'aac-column' },
         h(ResultCard, { ctrl }),
         h(OverviewCard, { ctrl }),
+        h(TrendCard, { ctrl }),
+        h(ForecastCard, { ctrl }),
         h(HistoryCard, { ctrl }),
         h(ManualCleanupCard, { ctrl }),
         h(QuarantineCard, { ctrl }),
