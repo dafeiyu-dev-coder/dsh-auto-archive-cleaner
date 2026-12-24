@@ -419,7 +419,10 @@ function HistoryCard({ ctrl }) {
 
 function ManualCleanupCard({ ctrl }) {
   const candsData = ctrl.cands.data
-  const visibleIds = new Set((Array.isArray(candsData) ? candsData : []).map((c) => c && c.id))
+  const listedCands = Array.isArray(candsData) ? candsData : []
+  // 提示按用户当前实际看得到的行统计：折叠时只显示前 20 条，展开后也只到已获取的条目。
+  const shownCands = ctrl.showAllCands ? listedCands : listedCands.slice(0, 20)
+  const visibleIds = new Set(shownCands.map((c) => c && c.id))
   const hiddenSelectedCount = ctrl.selectedIds.filter((id) => !visibleIds.has(id)).length
   // 服务端按排序只返回前 100 条时，列表长度不等于候选总数；优先使用服务端给出的 total。
   const candsTotal = candsData
@@ -462,7 +465,7 @@ function ManualCleanupCard({ ctrl }) {
     ctrl.cands.loading && candsData ? h('p', { className: 'aac-hint' }, '刷新中…') : null,
     !ctrl.cands.error && candsData && candsData.length === 0 ? h(EmptyState, null, '没有可手动清理的会话。') : null,
     candsData && candsData.length > 0 ? h('div', { className: 'aac-list' },
-      ...(ctrl.showAllCands ? candsData : candsData.slice(0, 20)).map((c) => h('label', {
+      ...shownCands.map((c) => h('label', {
         className: 'aac-candidate' + (ctrl.picked[c.id] === true ? ' is-picked' : ''),
         key: c.id,
       },
@@ -470,6 +473,7 @@ function ManualCleanupCard({ ctrl }) {
         type: 'checkbox',
         className: 'aac-checkbox',
         checked: ctrl.picked[c.id] === true,
+        disabled: ctrl.anyBusy,
         'aria-label': `选择会话 ${c.id}`,
         onChange: (e) => ctrl.toggleCandidate(c, e.target.checked),
       }),
@@ -480,7 +484,7 @@ function ManualCleanupCard({ ctrl }) {
         tone: 'ghost', disabled: ctrl.anyBusy, onClick: ctrl.toggleShowAllCands,
       }, ctrl.showAllCands ? '收起（仅显示前 20 条）' : `显示全部（已获取 ${candsData.length} 条）`)) : null,
     hiddenSelectedCount > 0 ? h(Callout, { tone: 'info' },
-      `已选 ${ctrl.selectedIds.length} 个，其中 ${hiddenSelectedCount} 个不在当前排序的前 100 条内；这些勾选仍保留，点「删除所选」会一起处理。`) : null,
+      `已选 ${ctrl.selectedIds.length} 个，其中 ${hiddenSelectedCount} 个当前未显示（已选但不在当前显示列表）；这些勾选仍保留，点「删除所选」会一起处理。`) : null,
     h('div', { className: 'aac-actions' },
       h(Button, {
         tone: ctrl.confirmDelete ? 'danger-strong' : 'danger',

@@ -6,6 +6,7 @@
 
 ## 更新记录
 
+- **1.14.4**：全面加固。运行锁升级为目录锁 v2：持有者心跳租约（15 秒续期，120 秒过期）、存活 token 登记、确认死亡后经守卫目录串行回收，清理守卫忙时体检不虚报已移除；调度器按执行窗口相位计算下次运行并支持定时器重排，非法窗口不调度而手动清理仍可用，窗口外日志会说明下次运行时间。扫描不可读或归一化碰撞时自动清理、手动删除和体检全部失败关闭；会话 id 用无损编码单射还原，清理/隔离区/状态不再用模糊归一化键合并不同会话；隔离区跨卷恢复在目标竞态出现时不删除别的进程新建的目录，旧条目从日志 header 还原。HTTP 路由只接受规范挂载点下的精确 action，未知路径 404；Webhook 响应会被读取并取消，避免连接泄漏。面板只按实际删除的 id 精确移除勾选，请求期间禁用候选，失败保留选择，0 删除时提示准确。发布前校验干净工作树、只暂存 `package.json`，发布工作流仅标签触发并跑完整测试。
 - **1.14.3**：自动归档、清理、手动删除和恢复所需的注册表变更改为经宿主 `workspaceRegistry` 服务提交（诊断和状态读取仍看保存的 `workspace.json` 快照），不再直接写 `workspace.json`，也移除了危险的文件直写回退；手动清理保护当前所有打开的 live 会话，状态写入失败会以 `partial` 返回。恢复先挂回工作区再取消归档；若取消归档失败且本次新增成员无法撤回（`detachSession` 抛错或宿主没有该方法），保留会话目录在原位置并返回 `rolledBack:false`、`compensated:false`、`preservedAt`，避免注册表指向不存在的目录；无需补偿或补偿成功时照常撤销恢复。`autoArchiveDays`、`trashDays`、`protectActiveMinutes` 只接受整数；手写 YAML 的非法半开执行窗口失败关闭，只禁止定时清理，「立即清理」不受窗口限制仍可用。`/candidates` 只返回当前排序的前 100 条并新增 `total` 总数。发布脚本补上 git/发布失败处理与临时目录清理，CI 跑完整单测、端到端和前端产物检查。
 - **1.14.2**：修复设置面板数字框 `+/−` 步进清空其它字段、受控小数输入被抹掉、普通刷新丢弃隐藏勾选、保存成功但 `/state` 尚未刷新时确认提示仍按旧配置的问题；设置面板的 Webhook 4xx/5xx 现在显示失败。HTTP 接口对全部 POST 统一校验 JSON 与 1 MB 上限，`Content-Type` 改为大小写不敏感的精确媒体类型匹配。隔离区移入/恢复的跨卷失败回滚不再删除唯一完整副本；缺失清单的新格式隔离条目标为元数据损坏；体检修复空工作区前即时复查并以非递归方式删除。运行锁回收竞态本轮未更换协议，已在 README 已知边界说明。
 - **1.14.1**：修复切换排序时已勾选会话被裁掉的问题。排序切换成功后保留全部勾选（即使选中的会话不在新排序的前 100 条内）；界面会提示有多少已选项不在当前前 100 条内，「删除所选」仍会一起处理。
@@ -42,9 +43,9 @@ DSH 的「归档」只是把会话从列表里收起来，磁盘上的会话日�
 
 ### 代码结构（1.13.0 起）
 
-- 后端入口是 `index.js` → `lib/plugin.js`（组合根：归一化配置、装配模块、注册设置 API 与定时器）。具体实现拆在 `lib/` 下：`paths.js` 数据目录探测、`store.js` 状态文件读写与 `workspaceRegistry` 服务适配、`sessions.js` 会话扫描/目录大小/投影缓存、`protection.js` 白名单编译与过滤、`lock.js` 运行锁、`cleanup.js` 自动清理、`manual.js` 手动删除、`doctor.js` 体检修复、`trash.js` 隔离区、`candidates.js` 候选排序纯函数、`http.js` 设置面板 API、`config.js` 保存配置校验、`util.js` 通用小工具。
+- 后端入口是 `index.js` → `lib/plugin.js`（组合根：归一化配置、装配模块、注册设置 API 与定时器）。具体实现拆在 `lib/` 下：`paths.js` 数据目录探测、`store.js` 状态文件读写与 `workspaceRegistry` 服务适配、`sessions.js` 会话扫描/目录大小/投影缓存、`session-id.js` 会话路径段无损编解码、`schedule.js` 执行窗口与下一次运行时间计算、`protection.js` 白名单编译与过滤、`lock.js` 目录租约运行锁、`cleanup.js` 自动清理、`manual.js` 手动删除、`doctor.js` 体检修复、`trash.js` 隔离区、`candidates.js` 候选排序纯函数、`http.js` 设置面板 API、`config.js` 保存配置校验、`util.js` 通用小工具。
 - 前端源码在 `client-src/`（主题 `theme.js`、基础组件 `ui-kit.js`、表单模型 `form-model.js`、API `api.js`、控制器 `controller.js`、视图 `views.js`、格式化 `format.js`、入口 `entry.js`），由零依赖脚本 `scripts/build-client.cjs` 拼装为单一 `client.js`，加载方式与宿主注册协议不变。改完前端源码运行 `npm run build:client`，用 `npm run check:client` 检查产物是否同步。
-- 测试：`npm test` 运行后端单测与前端行为测试，`npm run test:e2e` 在临时数据目录中跑端到端 API 检查；CI 在 Node 22 上依次运行这两项以及 `npm run check:client`。
+- 测试：`npm test` 运行后端单测、安全回归、HTTP、锁与调度、面板状态和发布脚本测试，`npm run test:e2e` 在临时数据目录中跑端到端 API 检查；CI 在 Node 22 上依次运行这两项以及 `npm run check:client`。
 
 ## 配置项
 
@@ -101,7 +102,7 @@ protect:
 - **手动删除部分失败**：目录已删除或移走但注册表/状态没写成功时，清掉相关 `seen`/`retry`/`restored` 并记入 `pendingCleanup`，返回 `ok:false, partial:true, warnings:[...]`（HTTP 200，表示请求已处理），界面明确提示「文件已处理，但注册表稍后重试」；状态写失败也走 `partial`，成功时同样清理 `seen`/`retry`/`restored`
 - **白名单不绕过安全底账**：容量补选时，受保护、孤儿、恢复保护期、退避中、打开的 live 会话和最近写入的候选只记原因，不占释放额度
 - **投影缓存**：按会话真实目录名清理；只有目录已不在时才回退尝试裸 UUID/`session-` 两种命名，避免误删另一个会话的缓存；工作区白名单在自动归档阶段和归档清理阶段都会应用
-- **注册表写入**：读取仍使用已保存的 `workspace.json` 快照；所有注册表变更经宿主 `workspaceRegistry` 服务完成，不再直接写 `workspace.json` 或临时文件改名，也没有服务失败后的直写回退；跨进程仍有 `run.lock`。锁文件是 `{ pid, at, token }`，持有者 PID 存活时无论锁多久都只返回 409、绝不按时间抢占；只有 PID 不存在/已退出才回收，回收前重新核对，释放时只在 token 仍属于自己时删除。`doctorScan`/`doctorFix` 使用同一存活判定
+- **注册表写入**：读取仍使用已保存的 `workspace.json` 快照；所有注册表变更经宿主 `workspaceRegistry` 服务完成，不再直接写 `workspace.json` 或临时文件改名，也没有服务失败后的直写回退；跨进程由 `run.lock` 目录锁 v2 保护：`owner.json` 记录持有者 PID、随机 token、获取/心跳时间，持有者每 15 秒续期，120 秒无心跳才视为租约过期；本进程仍登记持有的 token 不会被自己回收，同 PID 但不在登记表里的旧 token 按死亡处理。回收在 `run.lock.reap` 守卫内串行化并复核死锁条件，绝不移动活锁，释放只删自己的 token。`doctorScan`/`doctorFix` 使用同一判定，回收守卫忙时不会虚报已移除锁
 - **删除前双保险**：会话目录 `protectActiveMinutes` 分钟内有写入，或属于宿主报告的任意一个当前打开的 live 会话，一律跳过
 - **不跟随符号链接**：清空或按名清理隔离区不通过链接删到隔离区外；`names` 只接受隔离区直属短条目名，不能包含 `/`、`\` 或路径穿越
 - **事务性移入**：移入隔离区先写 sidecar 清单再改名会话目录；同盘用原子改名，跨盘复制后再删源，失败清理半成品和清单并保留源会话

@@ -1,8 +1,9 @@
+name: publish
+
 on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +17,15 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - run: npm publish --access public
+      - name: Verify tag matches package version
+        run: node scripts/check-release.cjs
+      - name: Run tests
+        run: npm test
+      - name: Run e2e checklist
+        run: npm run test:e2e
+      - name: Check client bundle
+        run: npm run check:client
+      - name: Publish to npm
+        run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

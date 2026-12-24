@@ -291,3 +291,35 @@ test('doctorFix：体检后出现的新会话不会被递归删除', async () =>
     cleanup(home)
   }
 })
+
+test('跨卷恢复：复制因目标竞态已出现而失败时，不能删除别的进程新建的目录', async () => {
+  const home = makeHome()
+  try {
+    const mod = await loadPlugin()
+    const t = mod.__test
+    const paths = makePaths(home)
+    const dir = makeSession(home, '--w--', 'session-r-race')
+    const moved = t.moveToTrash(dir, paths.trash, 'session-r-race', null)
+    const name = path.basename(moved)
+    const dest = path.join(paths.sessions, '--w--', 'session-r-race')
+    let raced = false
+    const res = await t.restoreFromTrash(paths, name, 24, {
+      renameSync: () => { throw exdev() },
+      cpSync: (src, target, options) => {
+        if (!raced) {
+          raced = true
+          // rename 失败后，宿主/另一实例抢先创建了同名会话；我们的复制必须因目标存在而失败。
+          fs.mkdirSync(target, { recursive: true })
+          fs.writeFileSync(path.join(target, 'foreign.sentinel'), 'someone-else')
+        }
+        return realCp(src, target, options)
+      },
+      rmSync: realRm,
+    })
+    assert.equal(res.ok, false)
+    assert.equal(fs.readFileSync(path.join(dest, 'foreign.sentinel'), 'utf8'), 'someone-else', '竞态新建的目标目录必须完整保留')
+    assert.equal(fs.readFileSync(path.join(moved, 'session.v4.jsonl.zstd'), 'utf8'), 'log-session-r-race', '隔离区原条目不能丢')
+  } finally {
+    cleanup(home)
+  }
+})

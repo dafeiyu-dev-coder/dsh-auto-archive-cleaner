@@ -1,4 +1,11 @@
 node_modules/
 *.log
+npm-debug.log*
 .DS_Store
 Thumbs.db
+
+# 本地密钥与 npm 调试日志，避免误提交
+.env
+.env.*
+!.env.example
+*.pem

@@ -50,7 +50,7 @@
   "scripts": {
     "build:client": "node scripts/build-client.cjs",
     "check:client": "node scripts/build-client.cjs --check",
-    "test": "node --test test/cleaner.test.cjs test/client.test.cjs test/http-fixes.test.cjs test/core-safety.test.cjs",
+    "test": "node --test test/cleaner.test.cjs test/client.test.cjs test/http-fixes.test.cjs test/core-safety.test.cjs test/http-audit.test.cjs test/client-state-audit.test.cjs test/lock-scheduler.test.cjs test/release.test.cjs",
     "test:e2e": "node test/e2e-checklist.cjs"
   },
   "exports": {

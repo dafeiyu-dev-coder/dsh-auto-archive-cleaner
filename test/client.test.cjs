@@ -258,7 +258,7 @@ test('界面关键文案、分组与安全确认全部保留', () => {
 });
 
 test('手动清理支持按体积排序：默认最旧在前，切换请求带 sort 且保留当前勾选', () => {
-  for (const text of ['CAND_SORT_OPTIONS', "'age-desc'", "'size-desc'", "'size-asc'", '手动清理排序方式', '体积从大到小', '体积从小到大', '不在当前排序的前 100 条内']) {
+  for (const text of ['CAND_SORT_OPTIONS', "'age-desc'", "'size-desc'", "'size-asc'", '手动清理排序方式', '体积从大到小', '体积从小到大', '当前未显示（已选但不在当前显示列表）']) {
     assert.ok(allSources.includes(text), `client-src 缺少排序实现：${text}`);
     assert.ok(client.includes(text), `client.js 缺少排序实现：${text}`);
   }
@@ -273,7 +273,7 @@ test('手动清理支持按体积排序：默认最旧在前，切换请求带 s
   assert.match(allSources, /if \(!keepPicked\) setPicked\(\(prev\) => \{/);
   assert.match(allSources, /dismissConfirm\(\)\s*\n\s*loadCands\(sort, true\)/);
   assert.match(allSources, /const hiddenSelectedCount = ctrl\.selectedIds\.filter\(\(id\) => !visibleIds\.has\(id\)\)\.length/);
-  assert.match(allSources, /其中 \$\{hiddenSelectedCount\} 个不在当前排序的前 100 条内；这些勾选仍保留/);
+  assert.match(allSources, /其中 \$\{hiddenSelectedCount\} 个当前未显示（已选但不在当前显示列表）；这些勾选仍保留/);
   assert.match(allSources, /role: 'group', 'aria-label': '手动清理排序方式'/);
   assert.match(allSources, /'aria-pressed': ctrl\.candSort === value/);
   assert.match(allSources, /tone: ctrl\.candSort === value \? 'primary' : 'ghost'/);

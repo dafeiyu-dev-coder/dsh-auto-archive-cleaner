@@ -15,7 +15,7 @@ function useCleanerController() {
   const [formEpoch, setFormEpoch] = React.useState(0)
   const [status, setStatus] = React.useState(null)
   const [fieldErrors, setFieldErrors] = React.useState([])
-  const [busy, setBusy] = React.useState(null)
+  const [busy, setBusyState] = React.useState(null)
   const [confirm, setConfirm] = React.useState(null)
   const [logs, setLogs] = React.useState([])
   const [details, setDetails] = React.useState([])
@@ -33,9 +33,15 @@ function useCleanerController() {
 
   const formRef = React.useRef(null)
   const savedFormRef = React.useRef(null)
+  const busyRef = React.useRef(null)
   // 每个读取通道独立递增；旧响应到达时发现编号已变就直接丢弃。
   const seq = React.useRef({ state: 0, trash: 0, stats: 0, history: 0, cands: 0 })
   const anyBusy = busy !== null
+  // 同步记录忙碌状态，避免同一渲染帧里的旧回调在 React 重渲染前绕过禁用态。
+  const setBusy = (value) => {
+    busyRef.current = value
+    setBusyState(value)
+  }
 
   const putForm = (value) => {
     const next = typeof value === 'function' ? value(formRef.current) : value
@@ -64,12 +70,14 @@ function useCleanerController() {
     setSummary(j.lastSummary || null)
     const noLocalEdits = !formRef.current || !savedFormRef.current
       || JSON.stringify(formRef.current) === JSON.stringify(savedFormRef.current)
+    const nextForm = formFromConfig(cfg)
+    // 服务端已接受的新配置始终是新的保存/丢弃基线；本地有未保存修改时只更新基线，
+    // 不覆盖用户正在编辑的表单，避免“放弃修改”退回旧配置。
+    savedFormRef.current = nextForm
+    setSavedForm(nextForm)
     if (forceForm || noLocalEdits) {
-      const nextForm = formFromConfig(cfg)
       formRef.current = nextForm
-      savedFormRef.current = nextForm
       setForm(nextForm)
-      setSavedForm(nextForm)
       setFormEpoch((n) => n + 1)
       setFieldErrors([])
     }
@@ -119,9 +127,9 @@ function useCleanerController() {
     }
   }
 
-  // /candidates 只返回当前排序的前 100 条，不能拿返回列表判断勾选是否仍然存在。
-  // 因此所有刷新（排序切换、刷新候选、动作后的 refreshAfterAction）默认保留全部已选 id，
-  // 包括不在前 100 条内的隐藏勾选；失效 id 由删除接口兜底，删除完成后再清理勾选。
+  // /candidates 的 items 只返回当前排序的前 100 条；新后端用 allIds 给出全部当前合格 id。
+  // 有 allIds 时按全量 id 对账（隐藏仍合格的勾选保留，失效/被外部清理的移除）；
+  // 旧后端缺 allIds 时，只有确认返回列表完整（items.length === total）才裁剪。
   const loadCands = async (sort, keepPicked = true) => {
     const wanted = CAND_SORT_OPTIONS.some(([value]) => value === sort) ? sort : candSort
     const mine = ++seq.current.cands
@@ -132,13 +140,32 @@ function useCleanerController() {
       const items = Array.isArray(j.items) ? j.items : []
       // 新后端会返回截断前的总候选数 total；旧后端没有该字段时退回已返回条数，不能把它当总数展示。
       const totalRaw = Number(j.total)
-      const total = j.total != null && Number.isFinite(totalRaw) && totalRaw >= items.length ? Math.floor(totalRaw) : items.length
+      const totalKnown = j.total != null && Number.isFinite(totalRaw) && totalRaw >= items.length
+      const total = totalKnown ? Math.floor(totalRaw) : items.length
       setCands({ loading: false, error: '', data: items, total })
       // 只有服务端确认了这次请求，才切换高亮：失败时旧列表仍对应旧的排序方式。
       setCandSort(wanted)
-      // 读取失败时不动已有勾选。只有调用方显式传 keepPicked=false 时才按返回列表裁剪勾选；
-      // 默认（含普通刷新与动作后刷新）保留全部勾选，避免截断后的前 100 条误删隐藏选项。
-      if (!keepPicked) setPicked((prev) => {
+      // 读取失败时不动已有勾选。allIds 是服务端当前全部合格候选的精确 id 集合，
+      // 不受前 100 条截断影响，也不论调用方是否要求保留，都必须与它求交。
+      if (Array.isArray(j.allIds)) {
+        const alive = new Set(j.allIds.filter((id) => typeof id === 'string'))
+        setPicked((prev) => {
+          const next = {}
+          for (const [id, on] of Object.entries(prev)) {
+            if (on && alive.has(id)) next[id] = true
+          }
+          return next
+        })
+      } else if (!keepPicked) setPicked((prev) => {
+        const alive = new Set(items.map((item) => item && item.id))
+        const next = {}
+        for (const [id, on] of Object.entries(prev)) {
+          if (on && alive.has(id)) next[id] = true
+        }
+        return next
+      })
+      // 旧后端未提供 allIds：仅当明确知道列表未截断时才能安全裁剪；缺 total 或已截断都保留隐藏勾选。
+      else if (totalKnown && total === items.length) setPicked((prev) => {
         const alive = new Set(items.map((item) => item && item.id))
         const next = {}
         for (const [id, on] of Object.entries(prev)) {
@@ -168,15 +195,19 @@ function useCleanerController() {
     }
   }
 
-  // 动作后的刷新只更新动态数据与上一轮摘要，绝不调用 applyServerState 回填表单。
+  // 动作后的刷新更新动态数据与上一轮摘要；/state 中已接受的新配置也更新基线，
+  // 但 applyServerState(false) 会保留本地未保存的表单修改。
   const refreshAfterAction = async () => {
     const mine = ++seq.current.state
     const summaryTask = (async () => {
       try {
         const j = await getJson('/state')
         if (mine !== seq.current.state) return
-        setSummary(j.lastSummary || null)
-        setState((prev) => (prev.error ? { ...prev, error: '' } : prev))
+        if (j && j.config && typeof j.config === 'object') applyServerState(j, false)
+        else {
+          setSummary(j.lastSummary || null)
+          setState((prev) => (prev.error ? { ...prev, error: '' } : prev))
+        }
       } catch (error) {
         if (mine !== seq.current.state) return
         setState((prev) => ({ ...prev, error: '刷新摘要失败：' + errText(error) }))
@@ -281,6 +312,21 @@ function useCleanerController() {
   }
 
   const savedTrashDays = Number(state.config && state.config.trashDays) || 0
+  const removePickedIds = (ids) => {
+    const drop = new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string'))
+    if (drop.size === 0) return
+    setPicked((prev) => {
+      const next = {}
+      for (const [id, on] of Object.entries(prev)) {
+        if (on && !drop.has(id)) next[id] = true
+      }
+      return next
+    })
+  }
+  const warningSuffix = (warnings) => {
+    const lines = Array.isArray(warnings) ? warnings.map(String).filter(Boolean) : []
+    return lines.length > 0 ? `；警告：${lines.join('；')}` : ''
+  }
 
   const doClean = async (action) => {
     setConfirm(null)
@@ -322,23 +368,34 @@ function useCleanerController() {
       } else {
         const deleted = Number(j.deleted) || 0
         const bytes = Number(j.bytes) || 0
+        const partial = j.partial === true || j.blocked === true
+        const warnings = warningSuffix(j.warnings)
         if (deleted > 0) {
           let msg = savedTrashDays > 0
-            ? `已清理完成（按已保存配置）：${deleted} 个会话已移入隔离区（${fmtSize(bytes)}），暂未释放空间；隔离区保留 ${savedTrashDays} 天，过期或手动清空后不可恢复。`
-            : `已清理完成（按已保存配置）：已永久删除 ${deleted} 个会话（${fmtSize(bytes)}），空间已立即释放，无法恢复。`
+            ? `${partial ? '清理部分完成' : '已清理完成'}（按已保存配置）：${deleted} 个会话已移入隔离区（${fmtSize(bytes)}），暂未释放空间；隔离区保留 ${savedTrashDays} 天，过期或手动清空后不可恢复。`
+            : `${partial ? '清理部分完成' : '已清理完成'}（按已保存配置）：已永久删除 ${deleted} 个会话（${fmtSize(bytes)}），空间已立即释放，无法恢复。`
           if (inGrace > 0) msg += `另有 ${inGrace} 个仍在宽限期内${dueText}。`
-          setStatus({ tone: 'ok', text: msg })
+          if (partial) msg += `本轮为部分完成，其余未处理项将留待后续检查${j.note ? '；' + j.note : ''}${warnings}。`
+          else if (warnings) msg += warnings + '。'
+          setStatus({ tone: partial ? 'warn' : 'ok', text: msg })
         } else {
           const firstLog = Array.isArray(j.logs) && j.logs.length ? String(j.logs[0]) : ''
           let msg
           if (inGrace > 0) {
-            msg = `本次没有处理（按已保存配置）：${inGrace} 个归档会话仍在宽限期内${dueText}`
+            msg = `本次没有删除会话（按已保存配置）：${inGrace} 个归档会话仍在宽限期内${dueText}`
             if (skipped) msg += `；其他跳过：${skipped}`
           } else {
-            msg = `本次没有处理（按已保存配置）：${skipped || firstLog || '当前没有满足清理条件的会话'}`
+            msg = `本次没有删除会话（按已保存配置）：${skipped || firstLog || '当前没有满足清理条件的会话'}`
           }
           const failed = j.reasons && Number(j.reasons.failed) > 0
-          setStatus({ tone: failed ? 'warn' : 'info', text: msg })
+          if (partial) msg += `；本轮部分完成，未处理项将留待后续检查${j.note ? '；' + j.note : ''}`
+          if (warnings) msg += warnings
+          setStatus({ tone: failed || partial ? 'warn' : 'info', text: msg + '。' })
+        }
+        // dryRun 预览永不在此分支；真实 run 成功后只移除服务端明确报告已删除的 id，
+        // skipped/defer 及未出现在细节里的勾选保留，接着由候选 allIds 对账清除其余幽灵。
+        if (action === 'run') {
+          removePickedIds(list.filter((d) => d && d.action === 'delete').map((d) => d.id))
         }
       }
       await refreshAfterAction()
@@ -352,8 +409,10 @@ function useCleanerController() {
   const doDelete = async (ids) => {
     setConfirm(null)
     setBusy('delete')
+    // 快照请求 id；忙碌期间控件禁用，且在途请求的结果只按这份快照对应的服务端确认项对账。
+    const requestedIds = Array.isArray(ids) ? ids.filter((id) => typeof id === 'string').slice() : []
     try {
-      const result = await postJson('/delete', { ids })
+      const result = await postJson('/delete', { ids: requestedIds })
       const j = result.data
       const deleted = Number(j.deleted) || 0
       const bytes = Number(j.bytes) || 0
@@ -362,37 +421,71 @@ function useCleanerController() {
       const orphan = Number(j.orphan) || 0
       const failed = Array.isArray(j.failed) ? j.failed : []
       const pendingCleanup = Number(j.pendingCleanup) || 0
-      if (result.httpOk && j.ok && j.partial !== true) {
-        let msg = savedTrashDays > 0
-          ? `已处理 ${deleted} 个会话（${fmtSize(bytes)}），已移入隔离区；隔离区保留 ${savedTrashDays} 天，过期或清空后不可恢复。`
-          : `已永久删除 ${deleted} 个会话（${fmtSize(bytes)}），空间已立即释放，无法恢复。`
+      const ghostsRemoved = Number(j.ghostsRemoved) || 0
+      const partial = j.partial === true
+      const warnings = warningSuffix(j.warnings)
+      const succeeded = result.httpOk && j.ok === true && !partial
+      const skipParts = []
+      if (skipped > 0) skipParts.push(`${skipped} 个最近有写入，已跳过`)
+      if (skippedCurrent > 0) skipParts.push(`${skippedCurrent} 个当前正在使用，已跳过`)
+      if (orphan > 0) skipParts.push(`${orphan} 个目录没有会话日志，已跳过`)
+      if (failed.length > 0) skipParts.push(`${failed.length} 个删除失败${formatFailureList(failed)}`)
+      if (pendingCleanup > 0) skipParts.push(`待稍后清理注册表 ${pendingCleanup} 个`)
+      if (succeeded) {
         const parts = []
-        if (skipped > 0) parts.push(`${skipped} 个最近有写入，已跳过`)
-        if (skippedCurrent > 0) parts.push(`${skippedCurrent} 个当前正在使用，已跳过`)
-        if (orphan > 0) parts.push(`${orphan} 个目录没有会话日志，已跳过`)
-        if (failed.length > 0) parts.push(`${failed.length} 个删除失败${formatFailureList(failed)}`)
-        if (pendingCleanup > 0) parts.push(`待稍后清理注册表 ${pendingCleanup} 个`)
-        if (parts.length > 0) msg += '；' + parts.join('；')
+        let msg
+        if (deleted > 0) {
+          msg = savedTrashDays > 0
+            ? `已处理 ${deleted} 个会话（${fmtSize(bytes)}），已移入隔离区；隔离区保留 ${savedTrashDays} 天，过期或清空后不可恢复`
+            : `已永久删除 ${deleted} 个会话（${fmtSize(bytes)}），空间已立即释放，无法恢复`
+          if (ghostsRemoved > 0) parts.push(`另清理 ${ghostsRemoved} 个仅存在于注册表的幽灵条目（没有删除会话文件）`)
+        } else if (ghostsRemoved > 0) {
+          msg = `没有删除任何会话文件：仅清理了 ${ghostsRemoved} 个仅存在于注册表的幽灵条目`
+        } else {
+          msg = '没有删除会话'
+        }
+        parts.push(...skipParts)
+        if (parts.length > 0) msg += (deleted > 0 || ghostsRemoved > 0 ? '；' : '：') + parts.join('；')
+        else if (deleted === 0 && ghostsRemoved === 0) msg += '（服务端未返回已删除会话或需要清理的注册表幽灵条目）'
+        msg += warnings
         setStatus({ tone: failed.length > 0 ? 'warn' : 'ok', text: msg + '。' })
-      } else if (j && (j.partial === true || deleted > 0)) {
-        const parts = []
-        if (pendingCleanup > 0) parts.push(`待清理 ${pendingCleanup} 个`)
-        if (failed.length > 0) parts.push(`${failed.length} 个失败`)
-        let msg = `文件已处理，但注册表稍后重试：已处理 ${deleted} 个会话（${fmtSize(bytes)}）`
-        if (parts.length > 0) msg += `，${parts.join('，')}`
-        if (j.error) msg += `。${j.error}`
-        setStatus({ tone: j.partial === true ? 'warn' : 'error', text: msg + '。' })
+      } else if (j && (partial || deleted > 0 || ghostsRemoved > 0)) {
+        let msg
+        if (deleted > 0) {
+          msg = savedTrashDays > 0
+            ? `清理部分完成：已处理 ${deleted} 个会话（${fmtSize(bytes)}），已移入隔离区`
+            : `清理部分完成：已永久删除 ${deleted} 个会话（${fmtSize(bytes)}）`
+          if (ghostsRemoved > 0) msg += `；另清理 ${ghostsRemoved} 个仅存在于注册表的幽灵条目（没有删除会话文件）`
+        } else if (ghostsRemoved > 0) {
+          msg = `清理部分完成：已清理 ${ghostsRemoved} 个仅存在于注册表的幽灵条目，没有删除会话文件`
+        } else {
+          msg = '没有删除会话：清理未完成'
+        }
+        const remaining = [...skipParts]
+        if (remaining.length > 0) msg += `；未删除或未完成：${remaining.join('；')}`
+        if (j.error) msg += `；错误：${j.error}`
+        msg += warnings
+        setStatus({ tone: result.httpOk && j.ok === true ? 'warn' : 'error', text: msg + '。' })
       } else {
         let msg = `删除失败：${httpError(result)}`
-        if (deleted > 0) msg += `（已处理 ${deleted} 个，${fmtSize(bytes)}）`
+        if (skipParts.length > 0) msg += `；未删除或未完成：${skipParts.join('；')}`
+        msg += warnings
         setStatus({ tone: 'error', text: msg })
       }
       if (Array.isArray(j.logs) && j.logs.length > 0) setLogs(j.logs)
-      setPicked({})
+      // 绝不在拿到响应前清空。新后端返回实际删除与仅清注册表的精确 id：只移除这些确认项，
+      // 失败/跳过/当前占用/仍待清理的勾选保留，方便重试。无数组的旧后端才走完整成功全清的回退。
+      if (Array.isArray(j.deletedIds) || Array.isArray(j.ghostIds)) {
+        removePickedIds([
+          ...(Array.isArray(j.deletedIds) ? j.deletedIds : []),
+          ...(Array.isArray(j.ghostIds) ? j.ghostIds : []),
+        ])
+      } else if (succeeded && skipParts.length === 0) {
+        setPicked({})
+      }
       await refreshAfterAction()
     } catch (error) {
-      // 没拿到服务端响应（网络/读取失败）时保留勾选，方便直接重试；
-      // 成功或收到明确失败响应时已在上面清理勾选。
+      // 没拿到服务端响应（网络/读取失败）时保留勾选，方便直接重试。
       setStatus({ tone: 'error', text: `删除失败：${errText(error)}` })
     } finally {
       setBusy(null)
@@ -435,7 +528,11 @@ function useCleanerController() {
       const failed = Array.isArray(j.failed) ? j.failed : []
       const label = item.id && item.id !== '(损坏)' ? item.id : item.name
       if (result.httpOk && j.ok) {
-        setStatus({ tone: 'ok', text: `已永久删除隔离区条目 ${label}（${fmtSize(bytes)}），不可恢复。` })
+        if (removed > 0) {
+          setStatus({ tone: 'ok', text: `已永久删除隔离区条目 ${label}（${fmtSize(bytes)}），不可恢复。` })
+        } else {
+          setStatus({ tone: 'info', text: `隔离区中没有可删除的条目 ${label}（可能已被删除或已过期清理）；本次没有永久删除任何条目。` })
+        }
       } else if (j && (removed > 0 || failed.length > 0)) {
         let msg = `隔离区条目 ${label} 删除部分失败：已永久删除 ${removed} 个（${fmtSize(bytes)}）`
         if (failed.length > 0) msg += `；${failed.length} 个失败${formatFailureList(failed)}`
@@ -462,7 +559,11 @@ function useCleanerController() {
       const bytes = Number(j.bytes) || 0
       const failed = Array.isArray(j.failed) ? j.failed : []
       if (result.httpOk && j.ok) {
-        setStatus({ tone: 'ok', text: `隔离区已清空：永久删除 ${removed} 个条目（${fmtSize(bytes)}），不可恢复。` })
+        if (removed > 0) {
+          setStatus({ tone: 'ok', text: `隔离区已清空：永久删除 ${removed} 个条目（${fmtSize(bytes)}），不可恢复。` })
+        } else {
+          setStatus({ tone: 'info', text: '隔离区已经是空的（或条目已被删除/过期清理）；本次没有需要永久删除的条目。' })
+        }
       } else if (j && (removed > 0 || failed.length > 0)) {
         let msg = `清空隔离区部分失败：已永久删除 ${removed} 个（${fmtSize(bytes)}）`
         if (failed.length > 0) msg += `；${failed.length} 个失败${formatFailureList(failed)}`
@@ -615,6 +716,7 @@ function useCleanerController() {
   }, [])
 
   const toggleCandidate = (item, checked) => {
+    if (anyBusy || busyRef.current) return
     dismissConfirm()
     setPicked((prev) => {
       const next = { ...prev }
@@ -625,21 +727,25 @@ function useCleanerController() {
   }
 
   const preview = () => {
+    if (anyBusy || busyRef.current) return
     dismissConfirm()
     doClean('preview')
   }
 
   const refreshCands = () => {
+    if (anyBusy || busyRef.current) return
     dismissConfirm()
     loadCands()
   }
 
   const refreshStats = () => {
+    if (anyBusy || busyRef.current) return
     dismissConfirm()
     refreshAfterAction()
   }
 
   const toggleShowAllCands = () => {
+    if (anyBusy || busyRef.current) return
     dismissConfirm()
     setShowAllCands((v) => !v)
   }
@@ -656,6 +762,7 @@ function useCleanerController() {
   }
 
   const applyObserveMode = () => {
+    if (anyBusy || busyRef.current) return
     updateForm({ enabled: true, dryRun: true })
     setStatus({ tone: 'warn', text: '已填入“总开关开 + dryRun”，尚未保存；点保存后才会生效。' })
   }

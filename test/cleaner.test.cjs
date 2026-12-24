@@ -1874,7 +1874,11 @@ test('锁：存活 PID 的 11 分钟旧锁仍 409；死锁可回收', async () =
     let r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
     assert.equal(r.status, 409)
     assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).token, 'live-owner')
+    // v2 把旧的普通文件锁视作「无法确认持有者的遗留锁」：30 秒宽限内宁可 409，
+    // 宽限过期后才回收。模拟一份已经过期很久的旧版死锁。
     fs.writeFileSync(lock, JSON.stringify({ pid: 2147483000, at: Date.now(), token: 'dead-owner' }))
+    const old = new Date(Date.now() - 31_000)
+    fs.utimesSync(lock, old, old)
     r = await host.call('POST', '/auto-archive-cleaner/api/run', {})
     assert.equal(r.status, 200)
   } finally {
@@ -2145,6 +2149,102 @@ test('updateState 同一路径并发更新串行化且不丢字段', async () =>
     await Promise.all(Array.from({ length: 8 }, (_, i) => store.updateState(paths, (st) => ({ ...st, seen: { ...st.seen, [`conc${i}`]: i } }), null)))
     const st = JSON.parse(fs.readFileSync(path.join(home, 'auto-archive-cleaner', 'state.json'), 'utf8'))
     for (let i = 0; i < 8; i += 1) assert.equal(st.seen[`conc${i}`], i, `并发更新字段 conc${i} 不应丢失`)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('扫描不完整（归一化碰撞）时自动清理、手动删除和体检修复全部失败关闭', async () => {
+  const home = makeHome()
+  try {
+    const a = addSession(home, '--w--', 'dup1', 30)
+    const b = path.join(home, 'sessions', '--other--', 'dup1')
+    fs.mkdirSync(b, { recursive: true })
+    const old = new Date(Date.now() - 30 * 86_400_000)
+    fs.writeFileSync(path.join(b, 'session.v4.jsonl.zstd'), Buffer.alloc(512))
+    fs.utimesSync(path.join(b, 'session.v4.jsonl.zstd'), old, old)
+    writeRegistry(home, [])
+    const cacheDir = path.join(home, 'storages', 'session_projcache', 'sessions')
+    fs.mkdirSync(cacheDir, { recursive: true })
+    fs.writeFileSync(path.join(cacheDir, 'dup1.json'), '{}')
+
+    await runOnce(home, { idleDays: 7, idleIncludeActive: true })
+    assert.equal(fs.existsSync(a), true, '目录碰撞时不能把任一会话当垃圾删除')
+    assert.equal(fs.existsSync(b), true)
+    assert.equal(fs.existsSync(path.join(cacheDir, 'dup1.json')), true, '扫描不完整时不能清投影缓存')
+
+    const host = await startHost(home, {})
+    const scan = await host.call('GET', '/auto-archive-cleaner/api/doctor')
+    assert.equal(scan.payload.report.scanComplete, false)
+    const fix = await host.call('POST', '/auto-archive-cleaner/api/fix', {})
+    assert.equal(fix.payload.result.blocked, true)
+    assert.equal(fix.payload.result.cacheRemoved, 0)
+    assert.equal(fix.payload.result.dirsRemoved, 0)
+    assert.equal(fs.existsSync(a), true)
+    assert.equal(fs.existsSync(b), true)
+
+    const del = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['dup1'] })
+    assert.equal(del.payload.ok, false)
+    assert.equal(del.payload.deleted, 0)
+    assert.equal(fs.existsSync(a), true)
+    assert.equal(fs.existsSync(b), true)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('手动删除只把注册表中真实存在并被移除的引用计作幽灵清理', async () => {
+  const home = makeHome()
+  try {
+    const gone = addSession(home, '--w--', 'absent-ghost', 1)
+    fs.rmSync(gone, { recursive: true, force: true })
+    writeRegistry(home, [])
+    const host = await startHost(home, {})
+    const empty = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['absent-ghost'] })
+    assert.equal(empty.status, 200)
+    assert.equal(empty.payload.ok, true)
+    assert.equal(empty.payload.deleted, 0)
+    assert.equal(empty.payload.ghostIds.includes('absent-ghost'), true, '仍要返回确认集合供已选对账')
+    assert.equal(empty.payload.ghostsRemoved, 0, '注册表本来没有该引用时不能谎称清理了幽灵')
+    const stateFile = path.join(home, 'auto-archive-cleaner', 'state.json')
+    const afterEmpty = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : {}
+    assert.equal((afterEmpty.history || []).some((h) => h.kind === 'manual'), false)
+
+    writeRegistry(home, ['session-real-ghost'])
+    const real = await host.call('POST', '/auto-archive-cleaner/api/delete', { ids: ['real-ghost'] })
+    assert.equal(real.status, 200)
+    assert.equal(real.payload.deleted, 0)
+    assert.equal(real.payload.ghostsRemoved, 1)
+    const reg = JSON.parse(fs.readFileSync(path.join(home, 'storages', 'workspace.json'), 'utf8'))
+    assert.deepEqual(reg.global.archivedSessionIds, [])
+    const afterReal = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+    assert.equal(afterReal.history.at(-1).ghosts, 1)
+  } finally {
+    cleanup(home)
+  }
+})
+
+test('体检报告的 lockRemoved 只反映真实移除：回收守卫忙时不能虚报', async () => {
+  const home = makeHome()
+  try {
+    writeRegistry(home, [])
+    const stateDir = path.join(home, 'auto-archive-cleaner')
+    fs.mkdirSync(stateDir, { recursive: true })
+    const lockFile = path.join(stateDir, 'run.lock')
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: 999999, at: 0, token: 'dead' }))
+    const old = new Date(Date.now() - 31_000)
+    fs.utimesSync(lockFile, old, old)
+    // 另一个实例刚拿到回收守卫：本轮不能移动旧锁，也不能报告已移除。
+    fs.mkdirSync(`${lockFile}.reap`)
+
+    const doctor = await import(pathToFileURL(path.resolve(__dirname, '..', 'lib', 'doctor.js')).href)
+    const before = doctor.doctorScan(pathsOf(home))
+    assert.equal(before.staleLock, true)
+    assert.equal(before.scanComplete, true)
+    const result = await doctor.doctorFix(pathsOf(home), null)
+    assert.equal(result.ok, true)
+    assert.equal(result.lockRemoved, false)
+    assert.equal(fs.existsSync(lockFile), true)
   } finally {
     cleanup(home)
   }
