@@ -2026,6 +2026,8 @@ function useCleanerController() {
         if (j.legacy) msg += '（旧格式）'
         if (j.warning) msg += `；提示：${j.warning}`
         setStatus({ tone: j.warning ? 'warn' : 'ok', text: msg + '。' })
+      } else if (j && j.aborted === true && j.restored === true) {
+        setStatus({ tone: 'warn', text: `会话已恢复${j.preservedAt ? '到 ' + j.preservedAt : ''}，但恢复保护记录没有保存（运行锁已失效）；会话文件未丢失，请刷新后确认并留意自动清理。` })
       } else {
         let msg = `恢复失败：${httpError(result)}`
         if (j && j.rolledBack === true) msg += '（已回滚：会话文件已放回隔离区原条目，未丢失）'

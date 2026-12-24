@@ -648,6 +648,42 @@ test('restoreFromTrash：注册表 reattach 时锁失效 → 撤销恢复，返�
   }
 })
 
+test('restoreFromTrash：恢复并挂回成功后状态写入遇锁失效 → aborted/restored，不回滚', async () => {
+  const home = makeHome()
+  try {
+    const { moveToTrash, restoreFromTrash } = await import(LIB('trash.js'))
+    const paths = makePaths(home)
+    const dir = addSession(home, '--w--', 'session-rs-state')
+    const moved = moveToTrash(dir, paths.trash, 'session-rs-state', null)
+    const name = path.basename(moved)
+    sessionDirsForever: for (let failAt = 4; failAt <= 8; failAt += 1) {
+      // 只尝试尚未恢复的条目（每个 failAt 需要独立的隔离区条目）。
+      const dirN = addSession(home, '--w--', `session-rs-state-${failAt}`)
+      const movedN = moveToTrash(dirN, paths.trash, `session-rs-state-${failAt}`, null)
+      const nameN = path.basename(movedN)
+      const lease = makeLease(failAt)
+      const registry = { available: () => true, async reattach() { return { ok: true, reattached: true } } }
+      const res = await restoreFromTrash(paths, nameN, 24, undefined, { registry, logger: makeLogger(), lease })
+      if (res.aborted && res.leaseLost) {
+        assert.equal(res.ok, false)
+        assert.equal(res.aborted, true)
+        assert.equal(res.leaseLost, true)
+        assert.equal(res.restored, true)
+        assert.equal(res.rolledBack, false)
+        assert.equal(res.preservedAt, dirN)
+        assert.equal(fs.existsSync(dirN), true, '已恢复目录必须保留')
+        assert.equal(fs.existsSync(path.join(paths.trash, `${nameN}.json`)), false, '已消费的隔离清单应清理')
+        break sessionDirsForever
+      }
+      if (failAt === 8) assert.fail('没有命中最终状态写入的租约失效点')
+    }
+    // 清理最初未使用的一个隔离条目，避免干扰；本用例只断言上面的命中分支。
+    assert.equal(fs.existsSync(moved), true)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
 function seedLegacyTrash(paths, count) {
   const oldAt = Date.now() - 10 * 86_400_000
   fs.mkdirSync(paths.trash, { recursive: true })

@@ -22,6 +22,8 @@ Every release advances exactly one step from the previous version: fixes increme
 
 > 2.18.5 makes doctor fix subject to the same run-lock lease fencing: if the lock is lost while removing ghost registry entries, the result is `aborted/leaseLost` instead of success. `ghostsRemoved` now counts only entries proven removed by the registry's `removedKeys`, so ghosts already removed elsewhere no longer inflate the count.
 
+> 2.18.6: if the run lock is lost while saving the restore protection record after the files and workspace membership were already restored, restore no longer reports success. It now returns `ok:false, aborted:true, leaseLost:true, restored:true, rolledBack:false, preservedAt` with HTTP 409, clearly stating that the session was restored but the protection timestamp was not saved, and the panel shows a warning rather than a failure or rollback message.
+
 ### Restore protection and trash management
 
 `restoreProtectHours` (0–87600, default 24, 0 disables it) only protects sessions just restored from the trash: while it is active they are not selected by idle, quota or auto-archive rules, but manual deletion is still allowed. The protection record lives under `restored` in the state file, survives restarts, and is cleaned up after expiry. It is separate from the archive grace period `graceHours`.
