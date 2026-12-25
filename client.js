@@ -26,6 +26,8 @@ const REASON_LABELS = {
   whitelist: '白名单', active: '最近有写入', currentSession: '当前正在使用',
   backoff: '退避重试中', orphan: '目录里没有会话日志', failed: '删除失败',
   overLimit: '超过单轮上限', restored: '恢复保护期',
+  'archived-grace': '归档宽限到期', 'auto-archive-grace': '自动归档后宽限到期',
+  idle: '闲置到期', 'auto-archive': '自动归档到期',
 }
 
 const reasonEntries = (reasons) => {
@@ -287,6 +289,15 @@ function workspaceRuleText(value) {
   return typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
 }
 
+// 与 lib/rules.js 的 canonicalWorkspacePath 同口径：Windows 盘符路径大小写/斜杠/尾斜杠
+// 都只是写法差异。浏览器端不知道宿主平台，但盘符路径必然是 Windows；其它路径保留大小写。
+function canonicalWorkspaceKey(value) {
+  let p = String(value == null ? '' : value).trim().replace(/\\/g, '/').replace(/\/+/g, '/')
+  if (p.length > 1) p = p.replace(/\/+$/, '')
+  if (/^[A-Za-z]:\//.test(p)) p = p.toLowerCase()
+  return p
+}
+
 function workspaceRuleDraft(rule) {
   const r = rule && typeof rule === 'object' && !Array.isArray(rule) ? rule : {}
   const next = { path: typeof r.path === 'string' ? r.path.trim() : '', never: r.never === true }
@@ -302,8 +313,9 @@ function workspaceRulesFromConfig(config) {
   for (const item of raw) {
     if (!item || typeof item !== 'object' || typeof item.path !== 'string') continue
     const path = item.path.trim()
-    if (!path || seen.has(path)) continue
-    seen.add(path)
+    const key = canonicalWorkspaceKey(path)
+    if (!path || seen.has(key)) continue
+    seen.add(key)
     list.push({ ...workspaceRuleDraft(item), path })
   }
   return list
@@ -333,11 +345,12 @@ function normalizeWorkspaceRules(rules) {
       errors.push('工作区规则缺少工作区路径')
       continue
     }
-    if (seen.has(path)) {
+    const key = canonicalWorkspaceKey(path)
+    if (seen.has(key)) {
       errors.push(`工作区规则存在重复的工作区：${path}`)
       continue
     }
-    seen.add(path)
+    seen.add(key)
     const values = {}
     let hasOverride = rule.never === true
     for (const [key, label] of WORKSPACE_RULE_FIELDS) {
@@ -589,6 +602,14 @@ const STYLE = `
         -webkit-font-smoothing: antialiased;
         isolation: isolate;
       }
+      /* 各功能区的语义色：不支持的宿主先用完整的暗色兜底，下面再切换为明暗自适应。 */
+      .aac-panel [data-tone="ocean"] { --aac-tone: #93c5fd; --aac-tone-b: #60a5fa; }
+      .aac-panel [data-tone="violet"] { --aac-tone: #c4b5fd; --aac-tone-b: #a78bfa; }
+      .aac-panel [data-tone="emerald"] { --aac-tone: #6ee7b7; --aac-tone-b: #34d399; }
+      .aac-panel [data-tone="amber"] { --aac-tone: #fbbf24; --aac-tone-b: #f59e0b; }
+      .aac-panel [data-tone="sky"] { --aac-tone: #67e8f9; --aac-tone-b: #22d3ee; }
+      .aac-panel [data-tone="rose"] { --aac-tone: #fda4af; --aac-tone-b: #fb7185; }
+      .aac-panel [data-tone="teal"] { --aac-tone: #5eead4; --aac-tone-b: #2dd4bf; }
       @supports (color: light-dark(#000, #fff)) {
         .aac-panel {
           --aac-text: light-dark(#132a33, #e8f2f4);
@@ -614,6 +635,13 @@ const STYLE = `
           --aac-soft-shadow: light-dark(rgba(21, 58, 69, 0.08), rgba(0, 0, 0, 0.22));
           --aac-inner-highlight: light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.06));
         }
+        .aac-panel [data-tone="ocean"] { --aac-tone: light-dark(#1d4ed8, #93c5fd); --aac-tone-b: light-dark(#2563eb, #60a5fa); }
+        .aac-panel [data-tone="violet"] { --aac-tone: light-dark(#6d28d9, #c4b5fd); --aac-tone-b: light-dark(#7c3aed, #a78bfa); }
+        .aac-panel [data-tone="emerald"] { --aac-tone: light-dark(#047857, #6ee7b7); --aac-tone-b: light-dark(#059669, #34d399); }
+        .aac-panel [data-tone="amber"] { --aac-tone: light-dark(#b45309, #fbbf24); --aac-tone-b: light-dark(#d97706, #f59e0b); }
+        .aac-panel [data-tone="sky"] { --aac-tone: light-dark(#0e7490, #67e8f9); --aac-tone-b: light-dark(#0891b2, #22d3ee); }
+        .aac-panel [data-tone="rose"] { --aac-tone: light-dark(#be123c, #fda4af); --aac-tone-b: light-dark(#e11d48, #fb7185); }
+        .aac-panel [data-tone="teal"] { --aac-tone: light-dark(#0f766e, #5eead4); --aac-tone-b: light-dark(#0d9488, #2dd4bf); }
       }
       .aac-panel, .aac-panel *, .aac-panel *::before, .aac-panel *::after { box-sizing: border-box; }
       .aac-panel h1, .aac-panel h2, .aac-panel h3, .aac-panel p { margin: 0; font-family: inherit; }
@@ -1533,6 +1561,60 @@ const STYLE = `
       .aac-panel .aac-rank__fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--aac-accent-a), var(--aac-accent-b)); }
       .aac-panel .aac-rank__meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--aac-muted); font-size: 11px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere; }
 
+      /* 分区配色：功能区各有一种语义色，只染边线、图标底、标题与进度条；正文仍用高对比文字色。 */
+      .aac-panel .aac-card[data-tone] {
+        border-color: color-mix(in srgb, var(--aac-tone) 24%, var(--aac-border));
+        background-image: linear-gradient(135deg, color-mix(in srgb, var(--aac-tone) 5%, transparent), transparent 44%);
+        background-color: var(--aac-card);
+      }
+      .aac-panel .aac-card[data-tone]::before {
+        content: "";
+        position: absolute;
+        left: -1px;
+        top: 22px;
+        bottom: 22px;
+        width: 3px;
+        border-radius: 0 3px 3px 0;
+        background: linear-gradient(180deg, var(--aac-tone), var(--aac-tone-b));
+        pointer-events: none;
+      }
+      .aac-panel [data-tone] .aac-kicker { color: var(--aac-tone); }
+      .aac-panel .aac-stat[data-tone] {
+        border-color: color-mix(in srgb, var(--aac-tone) 26%, var(--aac-border));
+        background-color: var(--aac-card);
+        background-image: linear-gradient(145deg, color-mix(in srgb, var(--aac-tone) 6%, transparent), transparent 64%);
+      }
+      .aac-panel .aac-stat[data-tone] .aac-stat__label { color: var(--aac-tone); }
+      .aac-panel .aac-stat[data-tone] .aac-stat__label::before {
+        background: var(--aac-tone);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--aac-tone) 16%, transparent);
+      }
+      .aac-panel .aac-rule-group[data-tone] {
+        border-color: color-mix(in srgb, var(--aac-tone) 24%, var(--aac-border));
+        background: linear-gradient(155deg, color-mix(in srgb, var(--aac-tone) 6%, var(--aac-elevated)), color-mix(in srgb, var(--aac-elevated) 30%, var(--aac-card)));
+      }
+      .aac-panel .aac-rule-group[data-tone] .aac-rule-group__step { color: var(--aac-tone); }
+      .aac-panel .aac-rule-group[data-tone] .aac-note {
+        border-left: 3px solid var(--aac-tone);
+        background: color-mix(in srgb, var(--aac-tone) 6%, transparent);
+      }
+      .aac-panel [data-tone] .aac-ws-rule.is-set {
+        border-color: color-mix(in srgb, var(--aac-tone) 42%, var(--aac-border));
+        background: color-mix(in srgb, var(--aac-tone) 6%, var(--aac-elevated));
+      }
+      .aac-panel [data-tone] .aac-candidate.is-picked {
+        border-color: color-mix(in srgb, var(--aac-tone) 52%, var(--aac-border));
+        background: color-mix(in srgb, var(--aac-tone) 7%, var(--aac-card));
+        box-shadow: inset 3px 0 0 var(--aac-tone);
+      }
+      .aac-panel [data-tone] .aac-forecast__bytes { color: var(--aac-tone); }
+      .aac-panel [data-tone] .aac-forecast__fill { background: linear-gradient(90deg, var(--aac-tone), var(--aac-tone-b)); }
+      .aac-panel [data-tone] .aac-forecast__items { border-left-color: color-mix(in srgb, var(--aac-tone) 58%, var(--aac-border)); }
+      .aac-panel [data-tone] .aac-trend__line { stroke: var(--aac-tone); }
+      .aac-panel [data-tone] .aac-trend__dot { fill: var(--aac-tone); }
+      .aac-panel [data-tone] .aac-rank__fill { background: linear-gradient(90deg, var(--aac-tone), var(--aac-tone-b)); }
+      .aac-panel [data-tone] .aac-rank__size { color: var(--aac-tone); }
+
       .aac-panel button.aac-btn:focus-visible,
       .aac-panel button.aac-step:focus-visible,
       .aac-panel input.aac-switch:focus-visible,
@@ -1619,10 +1701,11 @@ function Icon({ name }) {
   }, paths.map((d, index) => h('path', { key: index, d })))
 }
 
-function Card({ className = '', children, ...rest }) {
+function Card({ className = '', tone = '', children, ...rest }) {
   return h('section', {
     ...rest,
     className: 'aac-card' + (className ? ' ' + className : ''),
+    ...(tone ? { 'data-tone': tone } : {}),
   }, children)
 }
 
@@ -1650,8 +1733,8 @@ function Pill({ tone = 'neutral', icon, dot, children }) {
     children)
 }
 
-function StatBlock({ label, value, unit, hint, loading }) {
-  return h('div', { className: 'aac-stat' + (loading ? ' aac-stat--loading' : '') },
+function StatBlock({ label, value, unit, hint, loading, tone = '' }) {
+  return h('div', { className: 'aac-stat' + (loading ? ' aac-stat--loading' : ''), ...(tone ? { 'data-tone': tone } : {}) },
     h('div', { className: 'aac-stat__label' }, label),
     h('div', { className: 'aac-stat__value' },
       value,
@@ -1963,12 +2046,13 @@ function useCleanerController() {
   // 某行变成空规则（never=false 且全部覆盖为空串）时立即从草稿移除；保存前由 validateForm 统一归一化。
   const updateWorkspaceRule = (path, patch) => {
     const target = String(path == null ? '' : path)
-    if (!target) return
+    const targetKey = canonicalWorkspaceKey(target)
+    if (!targetKey) return
     updateForm((prev) => {
       const list = Array.isArray(prev.workspaceRules) ? prev.workspaceRules : []
       let found = false
       const next = list.map((rule) => {
-        if (!rule || rule.path !== target) return rule
+        if (!rule || canonicalWorkspaceKey(rule.path) !== targetKey) return rule
         found = true
         return { ...rule, ...(patch && typeof patch === 'object' ? patch : {}) }
       })
@@ -1978,10 +2062,10 @@ function useCleanerController() {
   }
 
   const removeWorkspaceRule = (path) => {
-    const target = String(path == null ? '' : path)
+    const targetKey = canonicalWorkspaceKey(String(path == null ? '' : path))
     updateForm((prev) => ({
       ...prev,
-      workspaceRules: (Array.isArray(prev.workspaceRules) ? prev.workspaceRules : []).filter((rule) => !rule || rule.path !== target),
+      workspaceRules: (Array.isArray(prev.workspaceRules) ? prev.workspaceRules : []).filter((rule) => !rule || canonicalWorkspaceKey(rule.path) !== targetKey),
     }))
   }
 
@@ -2721,15 +2805,15 @@ function StatsStrip({ ctrl }) {
   const data = stats.data
   const loadingNoData = stats.loading && !data
   const metrics = data ? [
-    { label: '会话总数', value: String(Number(data.sessions) || 0), unit: '个', hint: '当前工作区全部会话' },
-    { label: '已归档', value: String(Number(data.archived) || 0), unit: '个', hint: '已进入归档区' },
-    { label: '占用空间', value: fmtSize(data.totalBytes), hint: '全部会话占用约' },
-    { label: '隔离区', value: String(Number(data.trashItems) || 0), unit: '个', hint: fmtSize(data.trashBytes) },
+    { label: '会话总数', value: String(Number(data.sessions) || 0), unit: '个', hint: '当前工作区全部会话', tone: 'ocean' },
+    { label: '已归档', value: String(Number(data.archived) || 0), unit: '个', hint: '已进入归档区', tone: 'violet' },
+    { label: '占用空间', value: fmtSize(data.totalBytes), hint: '全部会话占用约', tone: 'amber' },
+    { label: '隔离区', value: String(Number(data.trashItems) || 0), unit: '个', hint: fmtSize(data.trashBytes), tone: 'rose' },
   ] : [
-    { label: '会话总数', value: '—', unit: loadingNoData ? '' : '个' },
-    { label: '已归档', value: '—', unit: loadingNoData ? '' : '个' },
-    { label: '占用空间', value: '—' },
-    { label: '隔离区', value: '—', unit: loadingNoData ? '' : '个' },
+    { label: '会话总数', value: '—', unit: loadingNoData ? '' : '个', tone: 'ocean' },
+    { label: '已归档', value: '—', unit: loadingNoData ? '' : '个', tone: 'violet' },
+    { label: '占用空间', value: '—', tone: 'amber' },
+    { label: '隔离区', value: '—', unit: loadingNoData ? '' : '个', tone: 'rose' },
   ]
   return h('section', { className: 'aac-stats', 'aria-label': '会话概况指标', 'aria-busy': stats.loading ? 'true' : undefined },
     h('div', { className: 'aac-stats__grid' },
@@ -2740,6 +2824,7 @@ function StatsStrip({ ctrl }) {
         unit: metric.unit,
         hint: metric.hint,
         loading: loadingNoData,
+        tone: metric.tone,
       }))),
     loadingNoData ? h('div', { className: 'aac-stats__notice', role: 'status' },
       h(Spinner), h('span', { className: 'aac-hint' }, '正在读取当前概况…')) : null,
@@ -2853,7 +2938,8 @@ function ToggleField({ ctrl, fieldKey, label, tone }) {
 }
 
 function RuleGroup({ ctrl, group }) {
-  return h('div', { className: 'aac-rule-group' },
+  const tones = ['ocean', 'violet', 'emerald', 'rose']
+  return h('div', { className: 'aac-rule-group', 'data-tone': tones[Number(group.step) - 1] || 'ocean' },
     h('div', { className: 'aac-rule-group__head' },
       h('div', { className: 'aac-kicker' }, 'RULE ' + group.step),
       h('h3', { className: 'aac-rule-group__title' }, group.title),
@@ -2873,7 +2959,7 @@ function RuleGroup({ ctrl, group }) {
 
 function RulesCard({ ctrl }) {
   const state = ctrl.state
-  return h(Card, { className: 'aac-rules' },
+  return h(Card, { className: 'aac-rules', tone: 'ocean' },
     h(SectionHeader, {
       eyebrow: 'CLEANUP RULES',
       title: '清理规则',
@@ -2971,7 +3057,7 @@ function WorkspaceRulesCard({ ctrl }) {
   const draft = Array.isArray(ctrl.form.workspaceRules) ? ctrl.form.workspaceRules : []
   const draftByPath = {}
   for (const rule of draft) {
-    if (rule && typeof rule.path === 'string' && rule.path) draftByPath[rule.path] = rule
+    if (rule && typeof rule.path === 'string' && rule.path) draftByPath[canonicalWorkspaceKey(rule.path)] = rule
   }
   // 工作区列表以最近一次成功的洞察为准；读取失败时仍保留上一次成功列表（错误在卡片内单独提示）。
   const insightsData = ins.data && ins.data.ok !== false ? ins.data : null
@@ -2979,14 +3065,14 @@ function WorkspaceRulesCard({ ctrl }) {
   const listedPaths = {}
   if (insightsData && Array.isArray(insightsData.workspaces)) {
     for (const ws of insightsData.workspaces) {
-      if (!ws || typeof ws.path !== 'string' || !ws.path || listedPaths[ws.path]) continue
-      listedPaths[ws.path] = true
+      if (!ws || typeof ws.path !== 'string' || !ws.path || listedPaths[canonicalWorkspaceKey(ws.path)]) continue
+      listedPaths[canonicalWorkspaceKey(ws.path)] = true
       listed.push(ws)
     }
   }
-  const extraRules = draft.filter((rule) => rule && rule.path && !listedPaths[rule.path])
+  const extraRules = draft.filter((rule) => rule && rule.path && !listedPaths[canonicalWorkspaceKey(rule.path)])
   const locked = ctrl.anyBusy || ctrl.formLocked
-  return h(Card, { className: 'aac-workspace-rules' },
+  return h(Card, { className: 'aac-workspace-rules', tone: 'violet' },
     h(SectionHeader, {
       eyebrow: 'WORKSPACE RULES',
       title: '工作区规则',
@@ -3008,7 +3094,7 @@ function WorkspaceRulesCard({ ctrl }) {
     listed.length > 0
       ? h('div', { className: 'aac-ws-rule-list' },
           listed.map((ws) => h(WorkspaceRuleRow, {
-            key: ws.path, ctrl, ws, rule: draftByPath[ws.path] || null, locked,
+            key: ws.path, ctrl, ws, rule: draftByPath[canonicalWorkspaceKey(ws.path)] || null, locked,
           })))
       : null,
     extraRules.length > 0
@@ -3050,7 +3136,7 @@ function ProtectionCard({ ctrl }) {
     },
   ]
   const includeIds = SWITCH_DEFS.notifyWebhookIncludeIds
-  return h(Card, { className: 'aac-protection' },
+  return h(Card, { className: 'aac-protection', tone: 'emerald' },
     h(SectionHeader, {
       eyebrow: 'GUARDRAILS',
       title: '保护名单与 Webhook',
@@ -3086,7 +3172,7 @@ function ProtectionCard({ ctrl }) {
 
 function OperationsCard({ ctrl }) {
   const status = ctrl.status
-  return h(Card, { className: 'aac-operations' },
+  return h(Card, { className: 'aac-operations', tone: 'amber' },
     h(SectionHeader, {
       eyebrow: 'ACTIONS',
       title: '保存与执行',
@@ -3169,7 +3255,7 @@ function describeCleanOutcome(item) {
 function ResultCard({ ctrl }) {
   const summary = ctrl.summary
   const reasonItems = summary ? reasonEntries(summary.reasons) : []
-  return h(Card, { className: 'aac-result' },
+  return h(Card, { className: 'aac-result', tone: 'teal' },
     h(SectionHeader, { eyebrow: 'LAST RUN', title: '上一轮结果' }),
     summary ? h('div', { className: 'aac-result__body' },
       h('div', { className: 'aac-result-meta' },
@@ -3188,7 +3274,7 @@ function ResultCard({ ctrl }) {
 
 function OverviewCard({ ctrl }) {
   const statsData = ctrl.stats.data
-  return h(Card, { className: 'aac-overview' },
+  return h(Card, { className: 'aac-overview', tone: 'sky' },
     h(SectionHeader, {
       eyebrow: 'OVERVIEW',
       title: '当前概况',
@@ -3228,7 +3314,8 @@ function insightWarnings(ins) {
 
 function ForecastItemRow({ item }) {
   const rawReason = item && item.reason != null ? String(item.reason) : ''
-  const reason = rawReason ? (REASON_LABELS[rawReason] || rawReason) : '—'
+  const providedLabel = item && item.label != null ? String(item.label).trim() : ''
+  const reason = providedLabel || (rawReason ? (REASON_LABELS[rawReason] || rawReason) : '—')
   const workspaceText = item && item.workspace != null ? String(item.workspace).trim() : ''
   const id = item && item.id != null ? String(item.id) : ''
   const where = workspaceText || (id ? id.slice(0, 8) : '—')
@@ -3264,7 +3351,7 @@ function ForecastCard({ ctrl }) {
   const maxBytes = dayMetrics.reduce((max, day) => Math.max(max, day.bytes), 0)
   const warnings = insightWarnings(ins)
   const generated = data && Number.isFinite(Number(data.generatedAt)) ? fmtWhen(Number(data.generatedAt)) : ''
-  return h(Card, { className: 'aac-forecast' },
+  return h(Card, { className: 'aac-forecast', tone: 'amber' },
     h(SectionHeader, {
       eyebrow: 'FORECAST',
       title: '未来 7 天清理预测',
@@ -3369,7 +3456,7 @@ function TrendCard({ ctrl }) {
   })
   const latest = samples.length > 0 ? samples[samples.length - 1] : null
   const warnings = insightWarnings(ins)
-  return h(Card, { className: 'aac-trend' },
+  return h(Card, { className: 'aac-trend', tone: 'sky' },
     h(SectionHeader, {
       eyebrow: 'STORAGE & TREND',
       title: '占用与趋势',
@@ -3443,7 +3530,7 @@ function TrendCard({ ctrl }) {
 
 function HistoryCard({ ctrl }) {
   const historyData = ctrl.history.data
-  return h(Card, { className: 'aac-history' },
+  return h(Card, { className: 'aac-history', tone: 'rose' },
     h(SectionHeader, { eyebrow: 'HISTORY', title: '最近清理' }),
     ctrl.history.error ? h(RetryCallout, {
       message: `读取清理历史失败：${ctrl.history.error}`,
@@ -3476,7 +3563,7 @@ function ManualCleanupCard({ ctrl }) {
   const candsCountText = candsData
     ? (candsTotal > candsData.length ? `前 ${candsData.length} 条 / 共 ${candsTotal} 个候选` : `共 ${candsTotal} 个候选`)
     : ''
-  return h(Card, { className: 'aac-manual' },
+  return h(Card, { className: 'aac-manual', tone: 'rose' },
     h(SectionHeader, {
       eyebrow: 'MANUAL',
       title: '手动清理',
@@ -3543,7 +3630,7 @@ function ManualCleanupCard({ ctrl }) {
 function QuarantineCard({ ctrl }) {
   const trash = ctrl.trash
   const trashData = trash.data
-  return h(Card, { className: 'aac-quarantine' },
+  return h(Card, { className: 'aac-quarantine', tone: 'rose' },
     h(SectionHeader, {
       eyebrow: 'QUARANTINE',
       title: '隔离区',
@@ -3605,7 +3692,7 @@ function QuarantineCard({ ctrl }) {
 }
 
 function HealthCard({ ctrl }) {
-  return h(Card, { className: 'aac-health' },
+  return h(Card, { className: 'aac-health', tone: 'sky' },
     h(SectionHeader, {
       eyebrow: 'HEALTH CHECK',
       title: '体检与修复',

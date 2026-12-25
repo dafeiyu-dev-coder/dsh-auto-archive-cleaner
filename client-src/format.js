@@ -18,6 +18,8 @@ const REASON_LABELS = {
   whitelist: '白名单', active: '最近有写入', currentSession: '当前正在使用',
   backoff: '退避重试中', orphan: '目录里没有会话日志', failed: '删除失败',
   overLimit: '超过单轮上限', restored: '恢复保护期',
+  'archived-grace': '归档宽限到期', 'auto-archive-grace': '自动归档后宽限到期',
+  idle: '闲置到期', 'auto-archive': '自动归档到期',
 }
 
 const reasonEntries = (reasons) => {

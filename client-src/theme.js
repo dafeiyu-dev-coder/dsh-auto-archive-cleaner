@@ -43,6 +43,14 @@ const STYLE = `
         -webkit-font-smoothing: antialiased;
         isolation: isolate;
       }
+      /* 各功能区的语义色：不支持的宿主先用完整的暗色兜底，下面再切换为明暗自适应。 */
+      .aac-panel [data-tone="ocean"] { --aac-tone: #93c5fd; --aac-tone-b: #60a5fa; }
+      .aac-panel [data-tone="violet"] { --aac-tone: #c4b5fd; --aac-tone-b: #a78bfa; }
+      .aac-panel [data-tone="emerald"] { --aac-tone: #6ee7b7; --aac-tone-b: #34d399; }
+      .aac-panel [data-tone="amber"] { --aac-tone: #fbbf24; --aac-tone-b: #f59e0b; }
+      .aac-panel [data-tone="sky"] { --aac-tone: #67e8f9; --aac-tone-b: #22d3ee; }
+      .aac-panel [data-tone="rose"] { --aac-tone: #fda4af; --aac-tone-b: #fb7185; }
+      .aac-panel [data-tone="teal"] { --aac-tone: #5eead4; --aac-tone-b: #2dd4bf; }
       @supports (color: light-dark(#000, #fff)) {
         .aac-panel {
           --aac-text: light-dark(#132a33, #e8f2f4);
@@ -68,6 +76,13 @@ const STYLE = `
           --aac-soft-shadow: light-dark(rgba(21, 58, 69, 0.08), rgba(0, 0, 0, 0.22));
           --aac-inner-highlight: light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.06));
         }
+        .aac-panel [data-tone="ocean"] { --aac-tone: light-dark(#1d4ed8, #93c5fd); --aac-tone-b: light-dark(#2563eb, #60a5fa); }
+        .aac-panel [data-tone="violet"] { --aac-tone: light-dark(#6d28d9, #c4b5fd); --aac-tone-b: light-dark(#7c3aed, #a78bfa); }
+        .aac-panel [data-tone="emerald"] { --aac-tone: light-dark(#047857, #6ee7b7); --aac-tone-b: light-dark(#059669, #34d399); }
+        .aac-panel [data-tone="amber"] { --aac-tone: light-dark(#b45309, #fbbf24); --aac-tone-b: light-dark(#d97706, #f59e0b); }
+        .aac-panel [data-tone="sky"] { --aac-tone: light-dark(#0e7490, #67e8f9); --aac-tone-b: light-dark(#0891b2, #22d3ee); }
+        .aac-panel [data-tone="rose"] { --aac-tone: light-dark(#be123c, #fda4af); --aac-tone-b: light-dark(#e11d48, #fb7185); }
+        .aac-panel [data-tone="teal"] { --aac-tone: light-dark(#0f766e, #5eead4); --aac-tone-b: light-dark(#0d9488, #2dd4bf); }
       }
       .aac-panel, .aac-panel *, .aac-panel *::before, .aac-panel *::after { box-sizing: border-box; }
       .aac-panel h1, .aac-panel h2, .aac-panel h3, .aac-panel p { margin: 0; font-family: inherit; }
@@ -986,6 +1001,60 @@ const STYLE = `
       .aac-panel .aac-rank__track { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--aac-border) 50%, transparent); overflow: hidden; }
       .aac-panel .aac-rank__fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--aac-accent-a), var(--aac-accent-b)); }
       .aac-panel .aac-rank__meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--aac-muted); font-size: 11px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere; }
+
+      /* 分区配色：功能区各有一种语义色，只染边线、图标底、标题与进度条；正文仍用高对比文字色。 */
+      .aac-panel .aac-card[data-tone] {
+        border-color: color-mix(in srgb, var(--aac-tone) 24%, var(--aac-border));
+        background-image: linear-gradient(135deg, color-mix(in srgb, var(--aac-tone) 5%, transparent), transparent 44%);
+        background-color: var(--aac-card);
+      }
+      .aac-panel .aac-card[data-tone]::before {
+        content: "";
+        position: absolute;
+        left: -1px;
+        top: 22px;
+        bottom: 22px;
+        width: 3px;
+        border-radius: 0 3px 3px 0;
+        background: linear-gradient(180deg, var(--aac-tone), var(--aac-tone-b));
+        pointer-events: none;
+      }
+      .aac-panel [data-tone] .aac-kicker { color: var(--aac-tone); }
+      .aac-panel .aac-stat[data-tone] {
+        border-color: color-mix(in srgb, var(--aac-tone) 26%, var(--aac-border));
+        background-color: var(--aac-card);
+        background-image: linear-gradient(145deg, color-mix(in srgb, var(--aac-tone) 6%, transparent), transparent 64%);
+      }
+      .aac-panel .aac-stat[data-tone] .aac-stat__label { color: var(--aac-tone); }
+      .aac-panel .aac-stat[data-tone] .aac-stat__label::before {
+        background: var(--aac-tone);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--aac-tone) 16%, transparent);
+      }
+      .aac-panel .aac-rule-group[data-tone] {
+        border-color: color-mix(in srgb, var(--aac-tone) 24%, var(--aac-border));
+        background: linear-gradient(155deg, color-mix(in srgb, var(--aac-tone) 6%, var(--aac-elevated)), color-mix(in srgb, var(--aac-elevated) 30%, var(--aac-card)));
+      }
+      .aac-panel .aac-rule-group[data-tone] .aac-rule-group__step { color: var(--aac-tone); }
+      .aac-panel .aac-rule-group[data-tone] .aac-note {
+        border-left: 3px solid var(--aac-tone);
+        background: color-mix(in srgb, var(--aac-tone) 6%, transparent);
+      }
+      .aac-panel [data-tone] .aac-ws-rule.is-set {
+        border-color: color-mix(in srgb, var(--aac-tone) 42%, var(--aac-border));
+        background: color-mix(in srgb, var(--aac-tone) 6%, var(--aac-elevated));
+      }
+      .aac-panel [data-tone] .aac-candidate.is-picked {
+        border-color: color-mix(in srgb, var(--aac-tone) 52%, var(--aac-border));
+        background: color-mix(in srgb, var(--aac-tone) 7%, var(--aac-card));
+        box-shadow: inset 3px 0 0 var(--aac-tone);
+      }
+      .aac-panel [data-tone] .aac-forecast__bytes { color: var(--aac-tone); }
+      .aac-panel [data-tone] .aac-forecast__fill { background: linear-gradient(90deg, var(--aac-tone), var(--aac-tone-b)); }
+      .aac-panel [data-tone] .aac-forecast__items { border-left-color: color-mix(in srgb, var(--aac-tone) 58%, var(--aac-border)); }
+      .aac-panel [data-tone] .aac-trend__line { stroke: var(--aac-tone); }
+      .aac-panel [data-tone] .aac-trend__dot { fill: var(--aac-tone); }
+      .aac-panel [data-tone] .aac-rank__fill { background: linear-gradient(90deg, var(--aac-tone), var(--aac-tone-b)); }
+      .aac-panel [data-tone] .aac-rank__size { color: var(--aac-tone); }
 
       .aac-panel button.aac-btn:focus-visible,
       .aac-panel button.aac-step:focus-visible,

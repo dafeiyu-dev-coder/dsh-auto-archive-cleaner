@@ -408,7 +408,7 @@ test('format 纯函数保持单位、原因与失败列表文案', () => {
   assert.equal(f.describeReasons({ whitelist: 2, active: 0, custom: 1 }), '白名单 2 个、custom 1 个');
   assert.equal(f.describeReasons({ whitelist: 2, active: 1, restored: 3 }), '白名单 2 个、最近有写入 1 个、恢复保护期 3 个');
   assert.equal(f.describeReasons({}), '');
-  assert.deepEqual(Array.from(Object.keys(f.REASON_LABELS)), ['whitelist', 'active', 'currentSession', 'backoff', 'orphan', 'failed', 'overLimit', 'restored']);
+  assert.deepEqual(Array.from(Object.keys(f.REASON_LABELS)), ['whitelist', 'active', 'currentSession', 'backoff', 'orphan', 'failed', 'overLimit', 'restored', 'archived-grace', 'auto-archive-grace', 'idle', 'auto-archive']);
   assert.equal(f.errText(new Error('boom')), 'boom');
   assert.equal(f.errText(''), '未知错误');
   assert.equal(f.formatFailureList([]), '');
@@ -848,4 +848,32 @@ test('浅色主题 warning 按钮与 placeholder 达到 AA 对比度，暗色保
   const darkWarn = hex('#fcd34d');
   assert.ok(contrast(darkWarn, mix(darkWarn, hex('#0f1822'), 0.11)) >= 4.5, '暗色 warning 按钮保持可读');
   assert.ok(contrast(hex('#56707b'), hex('#f8fbfc')) >= 4.5, '浅色 placeholder 不透明后需 >= 4.5:1');
+});
+
+test('工作区规则路径在前端也按 canonical key 对账，不再重复显示或保存冲突', async () => {
+  const m = loadPure('form-model.js', ['canonicalWorkspaceKey', 'workspaceRulesFromConfig', 'validateForm', 'NUM_DEFAULTS']);
+  assert.equal(m.canonicalWorkspaceKey('C:\\Work\\Demo\\'), 'c:/work/demo');
+  assert.equal(m.canonicalWorkspaceKey('c:/work//demo'), 'c:/work/demo');
+  assert.equal(m.canonicalWorkspaceKey('/Home/Tea/'), '/Home/Tea', 'POSIX 路径保留大小写与根路径');
+  assert.equal(m.canonicalWorkspaceKey('/'), '/');
+  const rules = m.workspaceRulesFromConfig({ workspaceRules: [{ path: 'C:\\Work\\Demo', never: true, graceHours: 4 }, { path: 'c:/work/demo', never: false }] });
+  assert.equal(rules.length, 1, '同一 Windows 路径不同写法只能生成一条草稿');
+  assert.equal(rules[0].path, 'C:\\Work\\Demo');
+  const base = { ...m.NUM_DEFAULTS, protectIds: '', protectTitles: '', protectWorkspaces: '', notifyWebhook: '' };
+  const dup = m.validateForm({ ...base, workspaceRules: [{ path: 'C:\\Work\\Demo', never: true }, { path: 'c:/work/demo', never: false, graceHours: 3 }] });
+  assert.ok(dup.errors.some((text) => text.includes('重复的工作区')), 'canonical 重复必须在前端就拒绝');
+
+  const h = createControllerHarness();
+  h.world.config.workspaceRules = [{ path: 'C:\\Work\\Demo', never: false, graceHours: 5 }];
+  let ctrl = await h.mount();
+  assert.equal(ctrl.form.workspaceRules.length, 1);
+  ctrl.updateWorkspaceRule('c:/work/demo/', { never: true });
+  ctrl = h.render();
+  assert.equal(ctrl.form.workspaceRules.length, 1, '编辑接口返回的 canonical 路径必须更新已有手写规则，而不是新建重复项');
+  assert.equal(ctrl.form.workspaceRules[0].path, 'C:\\Work\\Demo', '只改字段，不覆盖用户原路径写法');
+  assert.equal(ctrl.form.workspaceRules[0].never, true);
+  assert.equal(ctrl.form.workspaceRules[0].graceHours, '5', '数字字段在草稿里是文本，未被本次编辑清掉');
+  ctrl.removeWorkspaceRule('c:/work/demo');
+  ctrl = h.render();
+  assert.equal(ctrl.form.workspaceRules.length, 0, '移除同样按 canonical key 命中');
 });

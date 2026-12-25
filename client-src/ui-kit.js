@@ -31,10 +31,11 @@ function Icon({ name }) {
   }, paths.map((d, index) => h('path', { key: index, d })))
 }
 
-function Card({ className = '', children, ...rest }) {
+function Card({ className = '', tone = '', children, ...rest }) {
   return h('section', {
     ...rest,
     className: 'aac-card' + (className ? ' ' + className : ''),
+    ...(tone ? { 'data-tone': tone } : {}),
   }, children)
 }
 
@@ -62,8 +63,8 @@ function Pill({ tone = 'neutral', icon, dot, children }) {
     children)
 }
 
-function StatBlock({ label, value, unit, hint, loading }) {
-  return h('div', { className: 'aac-stat' + (loading ? ' aac-stat--loading' : '') },
+function StatBlock({ label, value, unit, hint, loading, tone = '' }) {
+  return h('div', { className: 'aac-stat' + (loading ? ' aac-stat--loading' : ''), ...(tone ? { 'data-tone': tone } : {}) },
     h('div', { className: 'aac-stat__label' }, label),
     h('div', { className: 'aac-stat__value' },
       value,

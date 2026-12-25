@@ -277,12 +277,13 @@ function useCleanerController() {
   // 某行变成空规则（never=false 且全部覆盖为空串）时立即从草稿移除；保存前由 validateForm 统一归一化。
   const updateWorkspaceRule = (path, patch) => {
     const target = String(path == null ? '' : path)
-    if (!target) return
+    const targetKey = canonicalWorkspaceKey(target)
+    if (!targetKey) return
     updateForm((prev) => {
       const list = Array.isArray(prev.workspaceRules) ? prev.workspaceRules : []
       let found = false
       const next = list.map((rule) => {
-        if (!rule || rule.path !== target) return rule
+        if (!rule || canonicalWorkspaceKey(rule.path) !== targetKey) return rule
         found = true
         return { ...rule, ...(patch && typeof patch === 'object' ? patch : {}) }
       })
@@ -292,10 +293,10 @@ function useCleanerController() {
   }
 
   const removeWorkspaceRule = (path) => {
-    const target = String(path == null ? '' : path)
+    const targetKey = canonicalWorkspaceKey(String(path == null ? '' : path))
     updateForm((prev) => ({
       ...prev,
-      workspaceRules: (Array.isArray(prev.workspaceRules) ? prev.workspaceRules : []).filter((rule) => !rule || rule.path !== target),
+      workspaceRules: (Array.isArray(prev.workspaceRules) ? prev.workspaceRules : []).filter((rule) => !rule || canonicalWorkspaceKey(rule.path) !== targetKey),
     }))
   }
 

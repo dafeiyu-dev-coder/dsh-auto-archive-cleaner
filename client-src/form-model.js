@@ -117,6 +117,15 @@ function workspaceRuleText(value) {
   return typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
 }
 
+// 与 lib/rules.js 的 canonicalWorkspacePath 同口径：Windows 盘符路径大小写/斜杠/尾斜杠
+// 都只是写法差异。浏览器端不知道宿主平台，但盘符路径必然是 Windows；其它路径保留大小写。
+function canonicalWorkspaceKey(value) {
+  let p = String(value == null ? '' : value).trim().replace(/\\/g, '/').replace(/\/+/g, '/')
+  if (p.length > 1) p = p.replace(/\/+$/, '')
+  if (/^[A-Za-z]:\//.test(p)) p = p.toLowerCase()
+  return p
+}
+
 function workspaceRuleDraft(rule) {
   const r = rule && typeof rule === 'object' && !Array.isArray(rule) ? rule : {}
   const next = { path: typeof r.path === 'string' ? r.path.trim() : '', never: r.never === true }
@@ -132,8 +141,9 @@ function workspaceRulesFromConfig(config) {
   for (const item of raw) {
     if (!item || typeof item !== 'object' || typeof item.path !== 'string') continue
     const path = item.path.trim()
-    if (!path || seen.has(path)) continue
-    seen.add(path)
+    const key = canonicalWorkspaceKey(path)
+    if (!path || seen.has(key)) continue
+    seen.add(key)
     list.push({ ...workspaceRuleDraft(item), path })
   }
   return list
@@ -163,11 +173,12 @@ function normalizeWorkspaceRules(rules) {
       errors.push('工作区规则缺少工作区路径')
       continue
     }
-    if (seen.has(path)) {
+    const key = canonicalWorkspaceKey(path)
+    if (seen.has(key)) {
       errors.push(`工作区规则存在重复的工作区：${path}`)
       continue
     }
-    seen.add(path)
+    seen.add(key)
     const values = {}
     let hasOverride = rule.never === true
     for (const [key, label] of WORKSPACE_RULE_FIELDS) {

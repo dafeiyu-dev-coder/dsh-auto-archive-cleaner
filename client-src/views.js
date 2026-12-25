@@ -60,15 +60,15 @@ function StatsStrip({ ctrl }) {
   const data = stats.data
   const loadingNoData = stats.loading && !data
   const metrics = data ? [
-    { label: '会话总数', value: String(Number(data.sessions) || 0), unit: '个', hint: '当前工作区全部会话' },
-    { label: '已归档', value: String(Number(data.archived) || 0), unit: '个', hint: '已进入归档区' },
-    { label: '占用空间', value: fmtSize(data.totalBytes), hint: '全部会话占用约' },
-    { label: '隔离区', value: String(Number(data.trashItems) || 0), unit: '个', hint: fmtSize(data.trashBytes) },
+    { label: '会话总数', value: String(Number(data.sessions) || 0), unit: '个', hint: '当前工作区全部会话', tone: 'ocean' },
+    { label: '已归档', value: String(Number(data.archived) || 0), unit: '个', hint: '已进入归档区', tone: 'violet' },
+    { label: '占用空间', value: fmtSize(data.totalBytes), hint: '全部会话占用约', tone: 'amber' },
+    { label: '隔离区', value: String(Number(data.trashItems) || 0), unit: '个', hint: fmtSize(data.trashBytes), tone: 'rose' },
   ] : [
-    { label: '会话总数', value: '—', unit: loadingNoData ? '' : '个' },
-    { label: '已归档', value: '—', unit: loadingNoData ? '' : '个' },
-    { label: '占用空间', value: '—' },
-    { label: '隔离区', value: '—', unit: loadingNoData ? '' : '个' },
+    { label: '会话总数', value: '—', unit: loadingNoData ? '' : '个', tone: 'ocean' },
+    { label: '已归档', value: '—', unit: loadingNoData ? '' : '个', tone: 'violet' },
+    { label: '占用空间', value: '—', tone: 'amber' },
+    { label: '隔离区', value: '—', unit: loadingNoData ? '' : '个', tone: 'rose' },
   ]
   return h('section', { className: 'aac-stats', 'aria-label': '会话概况指标', 'aria-busy': stats.loading ? 'true' : undefined },
     h('div', { className: 'aac-stats__grid' },
@@ -79,6 +79,7 @@ function StatsStrip({ ctrl }) {
         unit: metric.unit,
         hint: metric.hint,
         loading: loadingNoData,
+        tone: metric.tone,
       }))),
     loadingNoData ? h('div', { className: 'aac-stats__notice', role: 'status' },
       h(Spinner), h('span', { className: 'aac-hint' }, '正在读取当前概况…')) : null,
@@ -192,7 +193,8 @@ function ToggleField({ ctrl, fieldKey, label, tone }) {
 }
 
 function RuleGroup({ ctrl, group }) {
-  return h('div', { className: 'aac-rule-group' },
+  const tones = ['ocean', 'violet', 'emerald', 'rose']
+  return h('div', { className: 'aac-rule-group', 'data-tone': tones[Number(group.step) - 1] || 'ocean' },
     h('div', { className: 'aac-rule-group__head' },
       h('div', { className: 'aac-kicker' }, 'RULE ' + group.step),
       h('h3', { className: 'aac-rule-group__title' }, group.title),
@@ -212,7 +214,7 @@ function RuleGroup({ ctrl, group }) {
 
 function RulesCard({ ctrl }) {
   const state = ctrl.state
-  return h(Card, { className: 'aac-rules' },
+  return h(Card, { className: 'aac-rules', tone: 'ocean' },
     h(SectionHeader, {
       eyebrow: 'CLEANUP RULES',
       title: '清理规则',
@@ -310,7 +312,7 @@ function WorkspaceRulesCard({ ctrl }) {
   const draft = Array.isArray(ctrl.form.workspaceRules) ? ctrl.form.workspaceRules : []
   const draftByPath = {}
   for (const rule of draft) {
-    if (rule && typeof rule.path === 'string' && rule.path) draftByPath[rule.path] = rule
+    if (rule && typeof rule.path === 'string' && rule.path) draftByPath[canonicalWorkspaceKey(rule.path)] = rule
   }
   // 工作区列表以最近一次成功的洞察为准；读取失败时仍保留上一次成功列表（错误在卡片内单独提示）。
   const insightsData = ins.data && ins.data.ok !== false ? ins.data : null
@@ -318,14 +320,14 @@ function WorkspaceRulesCard({ ctrl }) {
   const listedPaths = {}
   if (insightsData && Array.isArray(insightsData.workspaces)) {
     for (const ws of insightsData.workspaces) {
-      if (!ws || typeof ws.path !== 'string' || !ws.path || listedPaths[ws.path]) continue
-      listedPaths[ws.path] = true
+      if (!ws || typeof ws.path !== 'string' || !ws.path || listedPaths[canonicalWorkspaceKey(ws.path)]) continue
+      listedPaths[canonicalWorkspaceKey(ws.path)] = true
       listed.push(ws)
     }
   }
-  const extraRules = draft.filter((rule) => rule && rule.path && !listedPaths[rule.path])
+  const extraRules = draft.filter((rule) => rule && rule.path && !listedPaths[canonicalWorkspaceKey(rule.path)])
   const locked = ctrl.anyBusy || ctrl.formLocked
-  return h(Card, { className: 'aac-workspace-rules' },
+  return h(Card, { className: 'aac-workspace-rules', tone: 'violet' },
     h(SectionHeader, {
       eyebrow: 'WORKSPACE RULES',
       title: '工作区规则',
@@ -347,7 +349,7 @@ function WorkspaceRulesCard({ ctrl }) {
     listed.length > 0
       ? h('div', { className: 'aac-ws-rule-list' },
           listed.map((ws) => h(WorkspaceRuleRow, {
-            key: ws.path, ctrl, ws, rule: draftByPath[ws.path] || null, locked,
+            key: ws.path, ctrl, ws, rule: draftByPath[canonicalWorkspaceKey(ws.path)] || null, locked,
           })))
       : null,
     extraRules.length > 0
@@ -389,7 +391,7 @@ function ProtectionCard({ ctrl }) {
     },
   ]
   const includeIds = SWITCH_DEFS.notifyWebhookIncludeIds
-  return h(Card, { className: 'aac-protection' },
+  return h(Card, { className: 'aac-protection', tone: 'emerald' },
     h(SectionHeader, {
       eyebrow: 'GUARDRAILS',
       title: '保护名单与 Webhook',
@@ -425,7 +427,7 @@ function ProtectionCard({ ctrl }) {
 
 function OperationsCard({ ctrl }) {
   const status = ctrl.status
-  return h(Card, { className: 'aac-operations' },
+  return h(Card, { className: 'aac-operations', tone: 'amber' },
     h(SectionHeader, {
       eyebrow: 'ACTIONS',
       title: '保存与执行',
@@ -508,7 +510,7 @@ function describeCleanOutcome(item) {
 function ResultCard({ ctrl }) {
   const summary = ctrl.summary
   const reasonItems = summary ? reasonEntries(summary.reasons) : []
-  return h(Card, { className: 'aac-result' },
+  return h(Card, { className: 'aac-result', tone: 'teal' },
     h(SectionHeader, { eyebrow: 'LAST RUN', title: '上一轮结果' }),
     summary ? h('div', { className: 'aac-result__body' },
       h('div', { className: 'aac-result-meta' },
@@ -527,7 +529,7 @@ function ResultCard({ ctrl }) {
 
 function OverviewCard({ ctrl }) {
   const statsData = ctrl.stats.data
-  return h(Card, { className: 'aac-overview' },
+  return h(Card, { className: 'aac-overview', tone: 'sky' },
     h(SectionHeader, {
       eyebrow: 'OVERVIEW',
       title: '当前概况',
@@ -567,7 +569,8 @@ function insightWarnings(ins) {
 
 function ForecastItemRow({ item }) {
   const rawReason = item && item.reason != null ? String(item.reason) : ''
-  const reason = rawReason ? (REASON_LABELS[rawReason] || rawReason) : '—'
+  const providedLabel = item && item.label != null ? String(item.label).trim() : ''
+  const reason = providedLabel || (rawReason ? (REASON_LABELS[rawReason] || rawReason) : '—')
   const workspaceText = item && item.workspace != null ? String(item.workspace).trim() : ''
   const id = item && item.id != null ? String(item.id) : ''
   const where = workspaceText || (id ? id.slice(0, 8) : '—')
@@ -603,7 +606,7 @@ function ForecastCard({ ctrl }) {
   const maxBytes = dayMetrics.reduce((max, day) => Math.max(max, day.bytes), 0)
   const warnings = insightWarnings(ins)
   const generated = data && Number.isFinite(Number(data.generatedAt)) ? fmtWhen(Number(data.generatedAt)) : ''
-  return h(Card, { className: 'aac-forecast' },
+  return h(Card, { className: 'aac-forecast', tone: 'amber' },
     h(SectionHeader, {
       eyebrow: 'FORECAST',
       title: '未来 7 天清理预测',
@@ -708,7 +711,7 @@ function TrendCard({ ctrl }) {
   })
   const latest = samples.length > 0 ? samples[samples.length - 1] : null
   const warnings = insightWarnings(ins)
-  return h(Card, { className: 'aac-trend' },
+  return h(Card, { className: 'aac-trend', tone: 'sky' },
     h(SectionHeader, {
       eyebrow: 'STORAGE & TREND',
       title: '占用与趋势',
@@ -782,7 +785,7 @@ function TrendCard({ ctrl }) {
 
 function HistoryCard({ ctrl }) {
   const historyData = ctrl.history.data
-  return h(Card, { className: 'aac-history' },
+  return h(Card, { className: 'aac-history', tone: 'rose' },
     h(SectionHeader, { eyebrow: 'HISTORY', title: '最近清理' }),
     ctrl.history.error ? h(RetryCallout, {
       message: `读取清理历史失败：${ctrl.history.error}`,
@@ -815,7 +818,7 @@ function ManualCleanupCard({ ctrl }) {
   const candsCountText = candsData
     ? (candsTotal > candsData.length ? `前 ${candsData.length} 条 / 共 ${candsTotal} 个候选` : `共 ${candsTotal} 个候选`)
     : ''
-  return h(Card, { className: 'aac-manual' },
+  return h(Card, { className: 'aac-manual', tone: 'rose' },
     h(SectionHeader, {
       eyebrow: 'MANUAL',
       title: '手动清理',
@@ -882,7 +885,7 @@ function ManualCleanupCard({ ctrl }) {
 function QuarantineCard({ ctrl }) {
   const trash = ctrl.trash
   const trashData = trash.data
-  return h(Card, { className: 'aac-quarantine' },
+  return h(Card, { className: 'aac-quarantine', tone: 'rose' },
     h(SectionHeader, {
       eyebrow: 'QUARANTINE',
       title: '隔离区',
@@ -944,7 +947,7 @@ function QuarantineCard({ ctrl }) {
 }
 
 function HealthCard({ ctrl }) {
-  return h(Card, { className: 'aac-health' },
+  return h(Card, { className: 'aac-health', tone: 'sky' },
     h(SectionHeader, {
       eyebrow: 'HEALTH CHECK',
       title: '体检与修复',
