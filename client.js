@@ -556,6 +556,89 @@ function readPlanned(j, details, trashDays) {
   return { count: fallbackCount, bytes: fallbackBytes, trashCount: trashDays > 0 ? fallbackCount : 0 }
 }
 
+// ---- client-src/appearance.js ----
+// 面板外观偏好：只影响 .aac-panel 自身，不修改宿主主题。
+// 纯函数负责解析/持久化；useAppearance 负责 React 状态与系统配色订阅。
+const APPEARANCE_KEY = 'aac.appearance.v1'
+const APPEARANCE_MODES = ['system', 'light', 'dark']
+const APPEARANCE_QUERY = '(prefers-color-scheme: dark)'
+
+function normalizeAppearance(value) {
+  return APPEARANCE_MODES.includes(value) ? value : 'system'
+}
+
+function panelStorage(win) {
+  try { return win && win.localStorage } catch { return undefined }
+}
+
+function readAppearance(storage) {
+  try { return normalizeAppearance(storage && storage.getItem ? storage.getItem(APPEARANCE_KEY) : null) } catch { return 'system' }
+}
+
+function writeAppearance(mode, storage) {
+  try {
+    if (storage && typeof storage.setItem === 'function') {
+      storage.setItem(APPEARANCE_KEY, normalizeAppearance(mode))
+      return true
+    }
+  } catch { /* 隐私模式或存储被禁用：仅在当前会话生效 */ }
+  return false
+}
+
+function systemPrefersDark(win) {
+  try {
+    return typeof win?.matchMedia === 'function' ? win.matchMedia(APPEARANCE_QUERY).matches === true : false
+  } catch { return false }
+}
+
+function resolveColorMode(mode, systemDark) {
+  const normalized = normalizeAppearance(mode)
+  if (normalized === 'light' || normalized === 'dark') return normalized
+  return systemDark ? 'dark' : 'light'
+}
+
+function watchSystemDark(win, onChange) {
+  if (!win || typeof win.matchMedia !== 'function') return () => {}
+  let query = null
+  try { query = win.matchMedia(APPEARANCE_QUERY) } catch { return () => {} }
+  if (!query) return () => {}
+  const listener = () => { try { onChange(query.matches === true) } catch { /* 忽略订阅回调异常 */ } }
+  listener()
+  if (typeof query.addEventListener === 'function') {
+    query.addEventListener('change', listener)
+    return () => { try { query.removeEventListener('change', listener) } catch { /* 已卸载 */ } }
+  }
+  if (typeof query.addListener === 'function') {
+    query.addListener(listener)
+    return () => { try { if (typeof query.removeListener === 'function') query.removeListener(listener) } catch { /* 已卸载 */ } }
+  }
+  return () => {}
+}
+
+function useAppearance() {
+  const win = typeof window !== 'undefined' ? window : undefined
+  const [mode, setModeState] = React.useState(() => readAppearance(panelStorage(win)))
+  const [systemDark, setSystemDark] = React.useState(() => systemPrefersDark(win))
+
+  React.useEffect(() => watchSystemDark(win, setSystemDark), [])
+  React.useEffect(() => {
+    if (!win || typeof win.addEventListener !== 'function') return undefined
+    const onStorage = (event) => {
+      if (!event || (event.key !== APPEARANCE_KEY && event.key !== null)) return
+      setModeState(normalizeAppearance(event.newValue))
+    }
+    win.addEventListener('storage', onStorage)
+    return () => { try { win.removeEventListener('storage', onStorage) } catch { /* 已卸载 */ } }
+  }, [])
+
+  const setMode = (next) => {
+    const normalized = normalizeAppearance(next)
+    setModeState(normalized)
+    writeAppearance(normalized, panelStorage(win))
+  }
+  return { mode, resolved: resolveColorMode(mode, systemDark), setMode }
+}
+
 // ---- client-src/theme.js ----
 // 「雾青极光」主题：所有颜色都收敛在 .aac-panel 的语义变量里。
 // 默认值是当前暗色（DSH obsidian）兜底；支持 light-dark() 时跟随宿主 color-scheme。
@@ -602,6 +685,34 @@ const STYLE = `
         -webkit-font-smoothing: antialiased;
         isolation: isolate;
       }
+      /* 外观三态：data-color-mode 由客户端按“跟随系统 / 白天 / 夜晚”解析。
+         color-scheme 决定 light-dark() 的取值；下面的显式浅色变量同时作为旧引擎的白天兜底。 */
+      .aac-panel[data-color-mode="light"] {
+        color-scheme: light;
+        --aac-text: #132a33;
+        --aac-muted: #56707b;
+        --aac-card: #ffffff;
+        --aac-elevated: #f1f6f8;
+        --aac-border: #d7e3e8;
+        --aac-border-strong: #a4bdc7;
+        --aac-accent-a: #0f766e;
+        --aac-accent-b: #0369a1;
+        --aac-accent: #0f766e;
+        --aac-button-ink: #ffffff;
+        --aac-success: #15803d;
+        --aac-warning: #92400e;
+        --aac-danger: #be123c;
+        --aac-warning-ink: #ffffff;
+        --aac-danger-ink: #ffffff;
+        --aac-focus: #0f766e;
+        --aac-input-bg: #f8fbfc;
+        --aac-code-bg: #f1f6f8;
+        --aac-overlay: rgba(255, 255, 255, 0.72);
+        --aac-shadow-color: rgba(21, 58, 69, 0.16);
+        --aac-soft-shadow: rgba(21, 58, 69, 0.08);
+        --aac-inner-highlight: rgba(255, 255, 255, 0.9);
+      }
+      .aac-panel[data-color-mode="dark"] { color-scheme: dark; }
       /* 各功能区的语义色：不支持的宿主先用完整的暗色兜底，下面再切换为明暗自适应。 */
       .aac-panel [data-tone="ocean"] { --aac-tone: #93c5fd; --aac-tone-b: #60a5fa; }
       .aac-panel [data-tone="violet"] { --aac-tone: #c4b5fd; --aac-tone-b: #a78bfa; }
@@ -610,6 +721,13 @@ const STYLE = `
       .aac-panel [data-tone="sky"] { --aac-tone: #67e8f9; --aac-tone-b: #22d3ee; }
       .aac-panel [data-tone="rose"] { --aac-tone: #fda4af; --aac-tone-b: #fb7185; }
       .aac-panel [data-tone="teal"] { --aac-tone: #5eead4; --aac-tone-b: #2dd4bf; }
+      .aac-panel[data-color-mode="light"] [data-tone="ocean"] { --aac-tone: #1d4ed8; --aac-tone-b: #2563eb; }
+      .aac-panel[data-color-mode="light"] [data-tone="violet"] { --aac-tone: #6d28d9; --aac-tone-b: #7c3aed; }
+      .aac-panel[data-color-mode="light"] [data-tone="emerald"] { --aac-tone: #047857; --aac-tone-b: #059669; }
+      .aac-panel[data-color-mode="light"] [data-tone="amber"] { --aac-tone: #b45309; --aac-tone-b: #d97706; }
+      .aac-panel[data-color-mode="light"] [data-tone="sky"] { --aac-tone: #0e7490; --aac-tone-b: #0891b2; }
+      .aac-panel[data-color-mode="light"] [data-tone="rose"] { --aac-tone: #be123c; --aac-tone-b: #e11d48; }
+      .aac-panel[data-color-mode="light"] [data-tone="teal"] { --aac-tone: #0f766e; --aac-tone-b: #0d9488; }
       @supports (color: light-dark(#000, #fff)) {
         .aac-panel {
           --aac-text: light-dark(#132a33, #e8f2f4);
@@ -710,6 +828,65 @@ const STYLE = `
         display: grid;
         gap: 12px;
         min-width: 0;
+      }
+      .aac-panel .aac-appearance {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 12px;
+        min-width: 0;
+      }
+      .aac-panel .aac-appearance__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+      .aac-panel .aac-appearance__caption {
+        color: var(--aac-text);
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        line-height: 1.5;
+      }
+      .aac-panel .aac-appearance__hint { color: var(--aac-muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+      .aac-panel .aac-appearance__options {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 2px;
+        max-width: 100%;
+        min-width: 0;
+        padding: 3px;
+        border: 1px solid var(--aac-border);
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--aac-elevated) 88%, var(--aac-card));
+      }
+      .aac-panel .aac-appearance__btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        min-height: 32px;
+        padding: 0 10px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--aac-muted);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 650;
+        line-height: 1.2;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+      }
+      .aac-panel .aac-appearance__btn .aac-icon { width: 15px; height: 15px; }
+      .aac-panel .aac-appearance__btn:hover { color: var(--aac-text); background: color-mix(in srgb, var(--aac-accent-a) 10%, transparent); }
+      .aac-panel .aac-appearance__btn.is-active {
+        border-color: color-mix(in srgb, var(--aac-accent) 44%, var(--aac-border));
+        background: color-mix(in srgb, var(--aac-accent-a) 16%, var(--aac-card));
+        color: var(--aac-accent);
+      }
+      .aac-panel .aac-appearance__btn:focus-visible {
+        outline: 3px solid var(--aac-focus);
+        outline-offset: 2px;
       }
       .aac-panel .aac-pill-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
       .aac-panel .aac-pill {
@@ -1684,6 +1861,13 @@ const ICON_PATHS = {
   info: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', 'M12 11v5', 'M12 8h.01'],
   clock: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', 'M12 7v5l3 2'],
   trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13', 'M10 11v5', 'M14 11v5'],
+  sun: [
+    'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
+    'M12 2v2', 'M12 20v2', 'M4.9 4.9l1.4 1.4', 'M17.7 17.7l1.4 1.4',
+    'M2 12h2', 'M20 12h2', 'M4.9 19.1l1.4-1.4', 'M17.7 6.3l1.4-1.4',
+  ],
+  moon: ['M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2z'],
+  system: ['M3 5h18v11H3z', 'M8 20h8', 'M12 16v4'],
 }
 
 function Icon({ name }) {
@@ -2751,16 +2935,16 @@ function RetryCallout({ message, onRetry, retryLabel, disabled }) {
       h(Button, { tone: 'ghost', disabled, onClick: onRetry }, retryLabel || '重试')) : null)
 }
 
-function LoadingScreen() {
-  return h('div', { className: 'aac-panel aac-panel--standalone' },
+function LoadingScreen({ appearance }) {
+  return h('div', { className: 'aac-panel aac-panel--standalone', 'data-appearance': appearance.mode, 'data-color-mode': appearance.resolved },
     h('style', null, STYLE),
     h('div', { className: 'aac-card aac-loading', role: 'status', 'aria-live': 'polite' },
       h(Spinner),
       h('span', null, '正在读取配置…')))
 }
 
-function LoadErrorScreen({ message, onRetry }) {
-  return h('div', { className: 'aac-panel aac-panel--standalone' },
+function LoadErrorScreen({ message, onRetry, appearance }) {
+  return h('div', { className: 'aac-panel aac-panel--standalone', 'data-appearance': appearance.mode, 'data-color-mode': appearance.resolved },
     h('style', null, STYLE),
     h('div', { className: 'aac-card' },
       h(Callout, { tone: 'error', role: 'alert' }, message),
@@ -2768,7 +2952,36 @@ function LoadErrorScreen({ message, onRetry }) {
         h(Button, { tone: 'ghost', onClick: onRetry }, '重试读取'))))
 }
 
-function Hero({ ctrl }) {
+const APPEARANCE_OPTIONS = [
+  { value: 'system', label: '跟随系统', icon: 'system', title: '跟随系统外观' },
+  { value: 'light', label: '白天', icon: 'sun', title: '白天模式（浅色）' },
+  { value: 'dark', label: '夜晚', icon: 'moon', title: '夜晚模式（深色）' },
+]
+
+function AppearanceSwitcher({ appearance }) {
+  const resolvedLabel = appearance.resolved === 'dark' ? '深色' : '浅色'
+  const hint = appearance.mode === 'system'
+    ? `跟随系统 · 当前${resolvedLabel}`
+    : appearance.mode === 'light' ? '白天模式' : '夜晚模式'
+  return h('div', { className: 'aac-appearance' },
+    h('div', { className: 'aac-appearance__head' },
+      h('span', { className: 'aac-appearance__caption' }, '外观'),
+      h('span', { className: 'aac-appearance__hint', 'aria-live': 'polite' }, hint)),
+    h('div', { className: 'aac-appearance__options', role: 'group', 'aria-label': '外观主题' },
+      APPEARANCE_OPTIONS.map((option) => {
+        const active = appearance.mode === option.value
+        return h('button', {
+          key: option.value,
+          type: 'button',
+          className: 'aac-appearance__btn' + (active ? ' is-active' : ''),
+          'aria-pressed': active,
+          title: option.value === 'system' ? `${option.title}（当前为${resolvedLabel}）` : option.title,
+          onClick: () => appearance.setMode(option.value),
+        }, h(Icon, { name: option.icon }), h('span', null, option.label))
+      })))
+}
+
+function Hero({ ctrl, appearance }) {
   const cfg = ctrl.state.config || {}
   const enabled = cfg.enabled === true
   const dryRun = cfg.dryRun === true
@@ -2782,6 +2995,7 @@ function Hero({ ctrl }) {
         h('h1', { className: 'aac-hero__title' }, '自动归档清理'),
         h('p', { className: 'aac-hero__subtitle' }, '按已保存配置定时检查已归档会话，保留宽限期与恢复保护，清理前先预览。'))),
     h('div', { className: 'aac-hero__meta' },
+      h(AppearanceSwitcher, { appearance }),
       h('div', { className: 'aac-pill-row' },
         h(Pill, {
           tone: enabled ? 'success' : 'neutral',
@@ -3712,19 +3926,21 @@ function HealthCard({ ctrl }) {
 
 function SettingsView() {
   const ctrl = useCleanerController()
+  const appearance = useAppearance()
   if (ctrl.state.loading && !ctrl.form) {
-    return h(LoadingScreen)
+    return h(LoadingScreen, { appearance })
   }
   if (ctrl.state.error && !ctrl.form) {
     return h(LoadErrorScreen, {
       message: `读取配置失败：${ctrl.state.error}`,
       onRetry: () => ctrl.refreshAll(),
+      appearance,
     })
   }
   if (!ctrl.form) return null
-  return h('div', { className: 'aac-panel' },
+  return h('div', { className: 'aac-panel', 'data-appearance': appearance.mode, 'data-color-mode': appearance.resolved },
     h('style', null, STYLE),
-    h(Hero, { ctrl }),
+    h(Hero, { ctrl, appearance }),
     h(StatsStrip, { ctrl }),
     h('div', { className: 'aac-dashboard' },
       h('div', { className: 'aac-column' },

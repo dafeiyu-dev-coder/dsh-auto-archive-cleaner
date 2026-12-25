@@ -6,16 +6,16 @@ function RetryCallout({ message, onRetry, retryLabel, disabled }) {
       h(Button, { tone: 'ghost', disabled, onClick: onRetry }, retryLabel || '重试')) : null)
 }
 
-function LoadingScreen() {
-  return h('div', { className: 'aac-panel aac-panel--standalone' },
+function LoadingScreen({ appearance }) {
+  return h('div', { className: 'aac-panel aac-panel--standalone', 'data-appearance': appearance.mode, 'data-color-mode': appearance.resolved },
     h('style', null, STYLE),
     h('div', { className: 'aac-card aac-loading', role: 'status', 'aria-live': 'polite' },
       h(Spinner),
       h('span', null, '正在读取配置…')))
 }
 
-function LoadErrorScreen({ message, onRetry }) {
-  return h('div', { className: 'aac-panel aac-panel--standalone' },
+function LoadErrorScreen({ message, onRetry, appearance }) {
+  return h('div', { className: 'aac-panel aac-panel--standalone', 'data-appearance': appearance.mode, 'data-color-mode': appearance.resolved },
     h('style', null, STYLE),
     h('div', { className: 'aac-card' },
       h(Callout, { tone: 'error', role: 'alert' }, message),
@@ -23,7 +23,36 @@ function LoadErrorScreen({ message, onRetry }) {
         h(Button, { tone: 'ghost', onClick: onRetry }, '重试读取'))))
 }
 
-function Hero({ ctrl }) {
+const APPEARANCE_OPTIONS = [
+  { value: 'system', label: '跟随系统', icon: 'system', title: '跟随系统外观' },
+  { value: 'light', label: '白天', icon: 'sun', title: '白天模式（浅色）' },
+  { value: 'dark', label: '夜晚', icon: 'moon', title: '夜晚模式（深色）' },
+]
+
+function AppearanceSwitcher({ appearance }) {
+  const resolvedLabel = appearance.resolved === 'dark' ? '深色' : '浅色'
+  const hint = appearance.mode === 'system'
+    ? `跟随系统 · 当前${resolvedLabel}`
+    : appearance.mode === 'light' ? '白天模式' : '夜晚模式'
+  return h('div', { className: 'aac-appearance' },
+    h('div', { className: 'aac-appearance__head' },
+      h('span', { className: 'aac-appearance__caption' }, '外观'),
+      h('span', { className: 'aac-appearance__hint', 'aria-live': 'polite' }, hint)),
+    h('div', { className: 'aac-appearance__options', role: 'group', 'aria-label': '外观主题' },
+      APPEARANCE_OPTIONS.map((option) => {
+        const active = appearance.mode === option.value
+        return h('button', {
+          key: option.value,
+          type: 'button',
+          className: 'aac-appearance__btn' + (active ? ' is-active' : ''),
+          'aria-pressed': active,
+          title: option.value === 'system' ? `${option.title}（当前为${resolvedLabel}）` : option.title,
+          onClick: () => appearance.setMode(option.value),
+        }, h(Icon, { name: option.icon }), h('span', null, option.label))
+      })))
+}
+
+function Hero({ ctrl, appearance }) {
   const cfg = ctrl.state.config || {}
   const enabled = cfg.enabled === true
   const dryRun = cfg.dryRun === true
@@ -37,6 +66,7 @@ function Hero({ ctrl }) {
         h('h1', { className: 'aac-hero__title' }, '自动归档清理'),
         h('p', { className: 'aac-hero__subtitle' }, '按已保存配置定时检查已归档会话，保留宽限期与恢复保护，清理前先预览。'))),
     h('div', { className: 'aac-hero__meta' },
+      h(AppearanceSwitcher, { appearance }),
       h('div', { className: 'aac-pill-row' },
         h(Pill, {
           tone: enabled ? 'success' : 'neutral',
@@ -967,19 +997,21 @@ function HealthCard({ ctrl }) {
 
 function SettingsView() {
   const ctrl = useCleanerController()
+  const appearance = useAppearance()
   if (ctrl.state.loading && !ctrl.form) {
-    return h(LoadingScreen)
+    return h(LoadingScreen, { appearance })
   }
   if (ctrl.state.error && !ctrl.form) {
     return h(LoadErrorScreen, {
       message: `读取配置失败：${ctrl.state.error}`,
       onRetry: () => ctrl.refreshAll(),
+      appearance,
     })
   }
   if (!ctrl.form) return null
-  return h('div', { className: 'aac-panel' },
+  return h('div', { className: 'aac-panel', 'data-appearance': appearance.mode, 'data-color-mode': appearance.resolved },
     h('style', null, STYLE),
-    h(Hero, { ctrl }),
+    h(Hero, { ctrl, appearance }),
     h(StatsStrip, { ctrl }),
     h('div', { className: 'aac-dashboard' },
       h('div', { className: 'aac-column' },

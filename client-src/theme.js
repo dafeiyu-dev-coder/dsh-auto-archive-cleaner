@@ -43,6 +43,34 @@ const STYLE = `
         -webkit-font-smoothing: antialiased;
         isolation: isolate;
       }
+      /* 外观三态：data-color-mode 由客户端按“跟随系统 / 白天 / 夜晚”解析。
+         color-scheme 决定 light-dark() 的取值；下面的显式浅色变量同时作为旧引擎的白天兜底。 */
+      .aac-panel[data-color-mode="light"] {
+        color-scheme: light;
+        --aac-text: #132a33;
+        --aac-muted: #56707b;
+        --aac-card: #ffffff;
+        --aac-elevated: #f1f6f8;
+        --aac-border: #d7e3e8;
+        --aac-border-strong: #a4bdc7;
+        --aac-accent-a: #0f766e;
+        --aac-accent-b: #0369a1;
+        --aac-accent: #0f766e;
+        --aac-button-ink: #ffffff;
+        --aac-success: #15803d;
+        --aac-warning: #92400e;
+        --aac-danger: #be123c;
+        --aac-warning-ink: #ffffff;
+        --aac-danger-ink: #ffffff;
+        --aac-focus: #0f766e;
+        --aac-input-bg: #f8fbfc;
+        --aac-code-bg: #f1f6f8;
+        --aac-overlay: rgba(255, 255, 255, 0.72);
+        --aac-shadow-color: rgba(21, 58, 69, 0.16);
+        --aac-soft-shadow: rgba(21, 58, 69, 0.08);
+        --aac-inner-highlight: rgba(255, 255, 255, 0.9);
+      }
+      .aac-panel[data-color-mode="dark"] { color-scheme: dark; }
       /* 各功能区的语义色：不支持的宿主先用完整的暗色兜底，下面再切换为明暗自适应。 */
       .aac-panel [data-tone="ocean"] { --aac-tone: #93c5fd; --aac-tone-b: #60a5fa; }
       .aac-panel [data-tone="violet"] { --aac-tone: #c4b5fd; --aac-tone-b: #a78bfa; }
@@ -51,6 +79,13 @@ const STYLE = `
       .aac-panel [data-tone="sky"] { --aac-tone: #67e8f9; --aac-tone-b: #22d3ee; }
       .aac-panel [data-tone="rose"] { --aac-tone: #fda4af; --aac-tone-b: #fb7185; }
       .aac-panel [data-tone="teal"] { --aac-tone: #5eead4; --aac-tone-b: #2dd4bf; }
+      .aac-panel[data-color-mode="light"] [data-tone="ocean"] { --aac-tone: #1d4ed8; --aac-tone-b: #2563eb; }
+      .aac-panel[data-color-mode="light"] [data-tone="violet"] { --aac-tone: #6d28d9; --aac-tone-b: #7c3aed; }
+      .aac-panel[data-color-mode="light"] [data-tone="emerald"] { --aac-tone: #047857; --aac-tone-b: #059669; }
+      .aac-panel[data-color-mode="light"] [data-tone="amber"] { --aac-tone: #b45309; --aac-tone-b: #d97706; }
+      .aac-panel[data-color-mode="light"] [data-tone="sky"] { --aac-tone: #0e7490; --aac-tone-b: #0891b2; }
+      .aac-panel[data-color-mode="light"] [data-tone="rose"] { --aac-tone: #be123c; --aac-tone-b: #e11d48; }
+      .aac-panel[data-color-mode="light"] [data-tone="teal"] { --aac-tone: #0f766e; --aac-tone-b: #0d9488; }
       @supports (color: light-dark(#000, #fff)) {
         .aac-panel {
           --aac-text: light-dark(#132a33, #e8f2f4);
@@ -151,6 +186,65 @@ const STYLE = `
         display: grid;
         gap: 12px;
         min-width: 0;
+      }
+      .aac-panel .aac-appearance {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 12px;
+        min-width: 0;
+      }
+      .aac-panel .aac-appearance__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+      .aac-panel .aac-appearance__caption {
+        color: var(--aac-text);
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        line-height: 1.5;
+      }
+      .aac-panel .aac-appearance__hint { color: var(--aac-muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+      .aac-panel .aac-appearance__options {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 2px;
+        max-width: 100%;
+        min-width: 0;
+        padding: 3px;
+        border: 1px solid var(--aac-border);
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--aac-elevated) 88%, var(--aac-card));
+      }
+      .aac-panel .aac-appearance__btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        min-height: 32px;
+        padding: 0 10px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--aac-muted);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 650;
+        line-height: 1.2;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+      }
+      .aac-panel .aac-appearance__btn .aac-icon { width: 15px; height: 15px; }
+      .aac-panel .aac-appearance__btn:hover { color: var(--aac-text); background: color-mix(in srgb, var(--aac-accent-a) 10%, transparent); }
+      .aac-panel .aac-appearance__btn.is-active {
+        border-color: color-mix(in srgb, var(--aac-accent) 44%, var(--aac-border));
+        background: color-mix(in srgb, var(--aac-accent-a) 16%, var(--aac-card));
+        color: var(--aac-accent);
+      }
+      .aac-panel .aac-appearance__btn:focus-visible {
+        outline: 3px solid var(--aac-focus);
+        outline-offset: 2px;
       }
       .aac-panel .aac-pill-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
       .aac-panel .aac-pill {

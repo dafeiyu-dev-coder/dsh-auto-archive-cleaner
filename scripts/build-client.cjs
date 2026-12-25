@@ -12,6 +12,7 @@ const SOURCE_FILES = [
   'format.js',
   'api.js',
   'form-model.js',
+  'appearance.js',
   'theme.js',
   'ui-kit.js',
   'controller.js',
