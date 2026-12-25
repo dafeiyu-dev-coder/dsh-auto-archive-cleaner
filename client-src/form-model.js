@@ -162,6 +162,7 @@ function normalizeWorkspaceRules(rules) {
   const errors = []
   const list = []
   const raw = Array.isArray(rules) ? rules : []
+  if (raw.length > 100) return { errors: ['workspaceRules 最多 100 条'], list }
   const seen = new Set()
   for (const rule of raw) {
     if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
@@ -171,6 +172,10 @@ function normalizeWorkspaceRules(rules) {
     const path = String(rule.path == null ? '' : rule.path).trim()
     if (!path) {
       errors.push('工作区规则缺少工作区路径')
+      continue
+    }
+    if (path.length > 1024 || path.includes('\0')) {
+      errors.push(`工作区规则「${path.slice(0, 40)}${path.length > 40 ? '…' : ''}」的路径过长或含控制字符`)
       continue
     }
     const key = canonicalWorkspaceKey(path)
@@ -311,9 +316,10 @@ function validateForm(form) {
   } else if (hook) {
     if (/\s/.test(hook)) {
       errors.push('Webhook 不能包含空白字符')
-    } else if (!/^https?:\/\//i.test(hook)) {
+    } else if (hook.includes('\\') || !/^(?:https?):\/\/[^/?#]+/i.test(hook)) {
       // new URL('http:example.com') 会把缺斜杠的写法归一成合法 URL，但插件的
-      // 通知器只识别字面量 http:// 或 https:// 前缀；必须在前端就拒绝这种保存后必然无效的值。
+      // 通知器只识别字面量 http:// 或 https:// 前缀；反斜杠、缺主机名（https:///x）
+      // 等写法会在后端被拒，必须在前端同一口径失败，不能显示“可保存”。
       errors.push('Webhook 只支持 http:// 或 https:// 地址')
     } else {
       try {

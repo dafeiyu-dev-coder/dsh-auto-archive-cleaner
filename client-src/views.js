@@ -52,6 +52,16 @@ function AppearanceSwitcher({ appearance }) {
       })))
 }
 
+// 调度状态可见但不夸大：只展示服务端真实给出的下次运行时间/运行态，旧后端无该字段时不显示。
+function SchedulePill({ ctrl }) {
+  const view = formatScheduleStatus(ctrl.state.schedule)
+  if (!view) return null
+  return h('span', {
+    className: 'aac-schedule',
+    title: view.title,
+  }, h(Pill, { tone: view.tone, icon: 'clock' }, view.label))
+}
+
 function Hero({ ctrl, appearance }) {
   const cfg = ctrl.state.config || {}
   const enabled = cfg.enabled === true
@@ -68,6 +78,7 @@ function Hero({ ctrl, appearance }) {
     h('div', { className: 'aac-hero__meta' },
       h(AppearanceSwitcher, { appearance }),
       h('div', { className: 'aac-pill-row' },
+        h(SchedulePill, { ctrl }),
         h(Pill, {
           tone: enabled ? 'success' : 'neutral',
           dot: true,

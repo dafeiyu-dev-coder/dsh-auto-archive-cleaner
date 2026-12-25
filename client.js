@@ -49,6 +49,43 @@ const describeReasons = (reasons) => reasonEntries(reasons)
 const errText = (error) => String((error && error.message) || error || '未知错误')
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+// 调度状态只用于展示：以服务端快照时间为基准，不依赖浏览器时钟与服务器时钟一致。
+// 返回 null 表示旧后端没有提供调度信息，此时面板不显示这一枚状态，不冒充“已暂停”。
+const formatScheduleStatus = (schedule, now = Date.now()) => {
+  if (!schedule || typeof schedule !== 'object') return null
+  if (schedule.enabled !== true) {
+    return { tone: 'neutral', label: '自动清理已暂停', title: '总开关关闭：不再定时清理，手动按钮仍可用。' }
+  }
+  if (schedule.windowValid !== true) {
+    return { tone: 'warn', label: '自动清理已停用 · 执行窗口无效', title: '执行窗口配置无效：自动调度已停用，请修正规则并保存。' }
+  }
+  if (schedule.running === true) {
+    return { tone: 'accent', label: '自动清理运行中…', title: '正在执行一轮自动清理；本轮结束后会安排下一次检查。' }
+  }
+  const next = Number(schedule.nextRunAt)
+  if (!Number.isFinite(next) || next <= 0 || next > 8.64e15) {
+    return { tone: 'neutral', label: '下一次自动清理待安排', title: '调度器当前没有排定的自动清理时间（插件可能正在重载或尚未启动定时器）。' }
+  }
+  const serverTime = Number(schedule.serverTime)
+  const candidateReference = Number.isFinite(serverTime) && serverTime > 0 ? serverTime : Number(now)
+  const reference = Number.isFinite(candidateReference) && candidateReference > 0 && candidateReference <= 8.64e15 ? candidateReference : NaN
+  const when = new Date(next).toLocaleString()
+  const title = `下次自动清理：${when}`
+  if (!Number.isFinite(reference)) return { tone: 'accent', label: '已安排自动清理', title }
+  const diff = next - reference
+  if (diff <= 60_000) return { tone: 'success', label: '不到 1 分钟后自动清理', title }
+  if (diff < 3_600_000) return { tone: 'accent', label: `约 ${Math.ceil(diff / 60_000)} 分钟后自动清理`, title }
+  const refDate = new Date(reference)
+  const nextDate = new Date(next)
+  const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const days = Math.round((dayStart(nextDate) - dayStart(refDate)) / 86_400_000)
+  const hhmm = `${String(nextDate.getHours()).padStart(2, '0')}:${String(nextDate.getMinutes()).padStart(2, '0')}`
+  const label = days === 0 ? `今天 ${hhmm} 自动清理`
+    : days === 1 ? `明天 ${hhmm} 自动清理`
+      : `${nextDate.getMonth() + 1}/${nextDate.getDate()} ${hhmm} 自动清理`
+  return { tone: 'accent', label, title }
+}
+
 const formatFailureList = (failed) => {
   if (!Array.isArray(failed) || failed.length === 0) return ''
   const parts = failed.slice(0, 4).map((item) => {
@@ -334,6 +371,7 @@ function normalizeWorkspaceRules(rules) {
   const errors = []
   const list = []
   const raw = Array.isArray(rules) ? rules : []
+  if (raw.length > 100) return { errors: ['workspaceRules 最多 100 条'], list }
   const seen = new Set()
   for (const rule of raw) {
     if (!rule || typeof rule !== 'object' || Array.isArray(rule)) {
@@ -343,6 +381,10 @@ function normalizeWorkspaceRules(rules) {
     const path = String(rule.path == null ? '' : rule.path).trim()
     if (!path) {
       errors.push('工作区规则缺少工作区路径')
+      continue
+    }
+    if (path.length > 1024 || path.includes('\0')) {
+      errors.push(`工作区规则「${path.slice(0, 40)}${path.length > 40 ? '…' : ''}」的路径过长或含控制字符`)
       continue
     }
     const key = canonicalWorkspaceKey(path)
@@ -483,9 +525,10 @@ function validateForm(form) {
   } else if (hook) {
     if (/\s/.test(hook)) {
       errors.push('Webhook 不能包含空白字符')
-    } else if (!/^https?:\/\//i.test(hook)) {
+    } else if (hook.includes('\\') || !/^(?:https?):\/\/[^/?#]+/i.test(hook)) {
       // new URL('http:example.com') 会把缺斜杠的写法归一成合法 URL，但插件的
-      // 通知器只识别字面量 http:// 或 https:// 前缀；必须在前端就拒绝这种保存后必然无效的值。
+      // 通知器只识别字面量 http:// 或 https:// 前缀；反斜杠、缺主机名（https:///x）
+      // 等写法会在后端被拒，必须在前端同一口径失败，不能显示“可保存”。
       errors.push('Webhook 只支持 http:// 或 https:// 地址')
     } else {
       try {
@@ -889,6 +932,8 @@ const STYLE = `
         outline-offset: 2px;
       }
       .aac-panel .aac-pill-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+      .aac-panel .aac-schedule { display: inline-flex; max-width: 100%; min-width: 0; }
+      .aac-panel .aac-schedule .aac-pill { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
       .aac-panel .aac-pill {
         display: inline-flex;
         align-items: center;
@@ -1961,7 +2006,7 @@ const CAND_SORT_OPTIONS = [
 ]
 
 function useCleanerController() {
-  const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '', configErrors: [] })
+  const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '', configErrors: [], schedule: null })
   const [form, setForm] = React.useState(null)
   const [savedForm, setSavedForm] = React.useState(null)
   // 外部整体替换表单（丢弃修改、服务端回填、保存归一化）时递增，让数字框即使数值没变也重置草稿。
@@ -1990,7 +2035,7 @@ function useCleanerController() {
   const savedFormRef = React.useRef(null)
   const busyRef = React.useRef(null)
   // 每个读取通道独立递增；旧响应到达时发现编号已变就直接丢弃。
-  const seq = React.useRef({ state: 0, trash: 0, stats: 0, history: 0, cands: 0, insights: 0 })
+  const seq = React.useRef({ state: 0, trash: 0, stats: 0, history: 0, cands: 0, insights: 0, schedule: 0 })
   const anyBusy = busy !== null
   // 同步记录忙碌状态，避免同一渲染帧里的旧回调在 React 重渲染前绕过禁用态。
   const setBusy = (value) => {
@@ -2021,6 +2066,7 @@ function useCleanerController() {
       home: typeof j.home === 'string' ? j.home : '',
       error: '',
       configErrors: Array.isArray(j.configErrors) ? j.configErrors.map(String) : [],
+      schedule: j.schedule && typeof j.schedule === 'object' ? j.schedule : null,
     })
     setSummary(j.lastSummary || null)
     const noLocalEdits = !formRef.current || !savedFormRef.current
@@ -2178,6 +2224,18 @@ function useCleanerController() {
       if (mine !== seq.current.cands) return
       setCands((prev) => ({ ...prev, loading: false, error: errText(error), scanErrors: [] }))
     }
+  }
+
+  // 调度倒计时 / 运行态只读轮询：只更新 state.schedule，不碰配置、表单、摘要或任何卡片。
+  // 旧后端没有 /schedule 时静默忽略；轮询失败保留上一次快照，等下一次成功覆盖。
+  const loadSchedule = async () => {
+    const mine = ++seq.current.schedule
+    try {
+      const j = await getJson('/schedule')
+      if (mine !== seq.current.schedule) return
+      if (!j || j.ok !== true || !j.schedule || typeof j.schedule !== 'object') return
+      setState((prev) => ({ ...prev, schedule: j.schedule }))
+    } catch (error) { /* 旧后端/临时不可用：保留已显示的状态，不把轮询噪音当业务错误 */ }
   }
 
   const refreshAll = async () => {
@@ -2842,7 +2900,14 @@ function useCleanerController() {
 
   React.useEffect(() => {
     refreshAll()
+    let scheduleTicker = null
+    // 只在真实浏览器（存在 setInterval）里定时读只读调度快照；测试 VM / 极简环境跳过。
+    if (typeof setInterval === 'function') {
+      scheduleTicker = setInterval(() => { loadSchedule() }, 15_000)
+      scheduleTicker?.unref?.()
+    }
     return () => {
+      if (scheduleTicker !== null) clearInterval(scheduleTicker)
       const current = seq.current
       for (const key of Object.keys(current)) current[key] += 1
     }
@@ -2917,7 +2982,7 @@ function useCleanerController() {
     state, form, savedForm, status, fieldErrors, busy, confirm, logs, details, reasons, resultMeta, summary,
     picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands, formEpoch, insights,
     dirty, anyBusy, savedTrashDays, selectedIds, confirmRun, confirmDelete, confirmEmpty, formLocked,
-    refreshAll, loadTrash, loadStats, loadHistory, loadCands, loadInsights, refreshAfterAction,
+    refreshAll, loadTrash, loadStats, loadHistory, loadCands, loadInsights, loadSchedule, refreshAfterAction,
     updateForm, discardChanges, save, doClean, doDelete, doRestore, doPurgeOne, doPurgeAll, doNotifyTest, doFix,
     onRunClick, onDeleteClick, onRestoreClick, onPurgeOneClick, onEmptyTrashClick,
     dismissConfirm, toggleCandidate, toggleShowAllCands, toggleShowAllTrash, changeCandSort,
@@ -2981,6 +3046,16 @@ function AppearanceSwitcher({ appearance }) {
       })))
 }
 
+// 调度状态可见但不夸大：只展示服务端真实给出的下次运行时间/运行态，旧后端无该字段时不显示。
+function SchedulePill({ ctrl }) {
+  const view = formatScheduleStatus(ctrl.state.schedule)
+  if (!view) return null
+  return h('span', {
+    className: 'aac-schedule',
+    title: view.title,
+  }, h(Pill, { tone: view.tone, icon: 'clock' }, view.label))
+}
+
 function Hero({ ctrl, appearance }) {
   const cfg = ctrl.state.config || {}
   const enabled = cfg.enabled === true
@@ -2997,6 +3072,7 @@ function Hero({ ctrl, appearance }) {
     h('div', { className: 'aac-hero__meta' },
       h(AppearanceSwitcher, { appearance }),
       h('div', { className: 'aac-pill-row' },
+        h(SchedulePill, { ctrl }),
         h(Pill, {
           tone: enabled ? 'success' : 'neutral',
           dot: true,

@@ -8,7 +8,7 @@ const CAND_SORT_OPTIONS = [
 ]
 
 function useCleanerController() {
-  const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '', configErrors: [] })
+  const [state, setState] = React.useState({ loading: true, config: null, home: '', error: '', configErrors: [], schedule: null })
   const [form, setForm] = React.useState(null)
   const [savedForm, setSavedForm] = React.useState(null)
   // 外部整体替换表单（丢弃修改、服务端回填、保存归一化）时递增，让数字框即使数值没变也重置草稿。
@@ -37,7 +37,7 @@ function useCleanerController() {
   const savedFormRef = React.useRef(null)
   const busyRef = React.useRef(null)
   // 每个读取通道独立递增；旧响应到达时发现编号已变就直接丢弃。
-  const seq = React.useRef({ state: 0, trash: 0, stats: 0, history: 0, cands: 0, insights: 0 })
+  const seq = React.useRef({ state: 0, trash: 0, stats: 0, history: 0, cands: 0, insights: 0, schedule: 0 })
   const anyBusy = busy !== null
   // 同步记录忙碌状态，避免同一渲染帧里的旧回调在 React 重渲染前绕过禁用态。
   const setBusy = (value) => {
@@ -68,6 +68,7 @@ function useCleanerController() {
       home: typeof j.home === 'string' ? j.home : '',
       error: '',
       configErrors: Array.isArray(j.configErrors) ? j.configErrors.map(String) : [],
+      schedule: j.schedule && typeof j.schedule === 'object' ? j.schedule : null,
     })
     setSummary(j.lastSummary || null)
     const noLocalEdits = !formRef.current || !savedFormRef.current
@@ -225,6 +226,18 @@ function useCleanerController() {
       if (mine !== seq.current.cands) return
       setCands((prev) => ({ ...prev, loading: false, error: errText(error), scanErrors: [] }))
     }
+  }
+
+  // 调度倒计时 / 运行态只读轮询：只更新 state.schedule，不碰配置、表单、摘要或任何卡片。
+  // 旧后端没有 /schedule 时静默忽略；轮询失败保留上一次快照，等下一次成功覆盖。
+  const loadSchedule = async () => {
+    const mine = ++seq.current.schedule
+    try {
+      const j = await getJson('/schedule')
+      if (mine !== seq.current.schedule) return
+      if (!j || j.ok !== true || !j.schedule || typeof j.schedule !== 'object') return
+      setState((prev) => ({ ...prev, schedule: j.schedule }))
+    } catch (error) { /* 旧后端/临时不可用：保留已显示的状态，不把轮询噪音当业务错误 */ }
   }
 
   const refreshAll = async () => {
@@ -889,7 +902,14 @@ function useCleanerController() {
 
   React.useEffect(() => {
     refreshAll()
+    let scheduleTicker = null
+    // 只在真实浏览器（存在 setInterval）里定时读只读调度快照；测试 VM / 极简环境跳过。
+    if (typeof setInterval === 'function') {
+      scheduleTicker = setInterval(() => { loadSchedule() }, 15_000)
+      scheduleTicker?.unref?.()
+    }
     return () => {
+      if (scheduleTicker !== null) clearInterval(scheduleTicker)
       const current = seq.current
       for (const key of Object.keys(current)) current[key] += 1
     }
@@ -964,7 +984,7 @@ function useCleanerController() {
     state, form, savedForm, status, fieldErrors, busy, confirm, logs, details, reasons, resultMeta, summary,
     picked, showAllTrash, showAllCands, candSort, trash, stats, history, cands, formEpoch, insights,
     dirty, anyBusy, savedTrashDays, selectedIds, confirmRun, confirmDelete, confirmEmpty, formLocked,
-    refreshAll, loadTrash, loadStats, loadHistory, loadCands, loadInsights, refreshAfterAction,
+    refreshAll, loadTrash, loadStats, loadHistory, loadCands, loadInsights, loadSchedule, refreshAfterAction,
     updateForm, discardChanges, save, doClean, doDelete, doRestore, doPurgeOne, doPurgeAll, doNotifyTest, doFix,
     onRunClick, onDeleteClick, onRestoreClick, onPurgeOneClick, onEmptyTrashClick,
     dismissConfirm, toggleCandidate, toggleShowAllCands, toggleShowAllTrash, changeCandSort,

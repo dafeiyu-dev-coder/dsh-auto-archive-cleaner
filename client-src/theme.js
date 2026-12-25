@@ -247,6 +247,8 @@ const STYLE = `
         outline-offset: 2px;
       }
       .aac-panel .aac-pill-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+      .aac-panel .aac-schedule { display: inline-flex; max-width: 100%; min-width: 0; }
+      .aac-panel .aac-schedule .aac-pill { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
       .aac-panel .aac-pill {
         display: inline-flex;
         align-items: center;

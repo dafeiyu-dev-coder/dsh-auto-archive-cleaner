@@ -210,13 +210,14 @@ test('预测：未归档取 idle 与 自动归档+宽限 的较早者；纯自�
     const m1 = new Map(out1.forecast.flatMap((d) => d.items).map((x) => [x.id, x]))
     assert.equal(m1.size, 3)
     assert.equal(m1.get('auto').reason, 'auto-archive-grace')
-    assert.equal(m1.get('auto').dueAt, now - 3 * DAY + 1 * DAY + 24 * HOUR, '自动归档后还要加上 graceHours')
+    assert.equal(m1.get('auto').dueAt, now + 24 * HOUR, '已过应归档时刻：最早 now 才归档，再加 graceHours；不能提前算成过去已到期')
     assert.equal(m1.get('auto').label, '自动归档后宽限 24 小时')
     assert.equal(m1.get('idle').reason, 'auto-archive-grace')
-    assert.equal(m1.get('idle').dueAt, now - 10 * DAY + 1 * DAY + 24 * HOUR)
-    assert.ok(m1.get('idle').dueAt < now, '已过自动归档+宽限的按过期归入今天')
-    assert.equal(m1.get('auto').dueAt, now - DAY, 'auto：mtime now-3d + 自动归档 1d + 宽限 1d = now-1d，仍在今天')
-    assert.deepEqual(out1.forecast[0].items.map((x) => x.id).sort(), ['auto', 'both', 'idle'])
+    assert.equal(m1.get('idle').dueAt, now + 24 * HOUR)
+    assert.equal(m1.get('both').dueAt, now + 24 * HOUR)
+    assert.ok(m1.get('auto').dueAt > now, '未归档会话在宽限期满前不算当前可清理')
+    assert.deepEqual(out1.forecast[0].items, [], '今天不能直接删除尚未归档的会话')
+    assert.deepEqual(out1.forecast[1].items.map((x) => x.id).sort(), ['auto', 'both', 'idle'])
 
     // 2) 闲置删除与自动归档同时生效：取较早者
     const mixed = baseConfig({
@@ -230,12 +231,12 @@ test('预测：未归档取 idle 与 自动归档+宽限 的较早者；纯自�
     const m2 = new Map(out2.forecast.flatMap((d) => d.items).map((x) => [x.id, x]))
     assert.equal(m2.get('idle').reason, 'idle')
     assert.equal(m2.get('idle').dueAt, now - 10 * DAY + 3 * DAY, '闲置到期时刻 = mtime + idleDays')
-    // auto：闲置到期 now-3d+3d=now；自动归档+宽限 now-3d+1d+24h=now-1d（更早）→ 取 auto-archive-grace
-    assert.equal(m2.get('auto').reason, 'auto-archive-grace')
-    assert.equal(m2.get('auto').dueAt, now - 3 * DAY + 1 * DAY + 24 * HOUR)
-    // both：闲置到期 now-7d；自动归档+宽限 now-8d（更早）→ 取 auto-archive-grace
-    assert.equal(m2.get('both').reason, 'auto-archive-grace')
-    assert.equal(m2.get('both').dueAt, now - 10 * DAY + 1 * DAY + 24 * HOUR)
+    // auto：闲置到期 now；自动归档最早 now+24h → 取更早的 idle（今天）
+    assert.equal(m2.get('auto').reason, 'idle')
+    assert.equal(m2.get('auto').dueAt, now)
+    // both：闲置到期 now-7d；自动归档+宽限最早 now+1d → 取更早的 idle（已到期）
+    assert.equal(m2.get('both').reason, 'idle')
+    assert.equal(m2.get('both').dueAt, now - 10 * DAY + 3 * DAY)
 
     // 3) 关闭闲置删除后只剩自动归档+宽限；Idle 工作区规则 autoArchiveDays=0 且无闲置删除 → 无到期时间，不预测
     const noIdle = buildForecast(f.paths, { ...mixed, idleIncludeActive: false }, now)
@@ -244,7 +245,7 @@ test('预测：未归档取 idle 与 自动归档+宽限 的较早者；纯自�
     assert.ok(autoItems.every((x) => x.reason === 'auto-archive-grace'))
     assert.deepEqual(autoItems.map((x) => x.id).sort(), ['auto', 'both'])
     assert.equal(noIdle.totals.count, 2)
-    assert.equal(noIdle.forecast.flatMap((d) => d.items).find((x) => x.id === 'auto').dueAt, now - 3 * DAY + 1 * DAY + 24 * HOUR)
+    assert.equal(noIdle.forecast.flatMap((d) => d.items).find((x) => x.id === 'auto').dueAt, now + 24 * HOUR)
   } finally { f.cleanup() }
 })
 

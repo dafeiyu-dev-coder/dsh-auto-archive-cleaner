@@ -137,6 +137,75 @@ test('下次运行：全天（缺省/-1/start===end）直接 due；非法窗口/
   assert.equal(computeNextRunAt(new Date('invalid'), { intervalMinutes: 60, start: 2, end: 6, first: false }), null)
 })
 
+test('调度快照：只克隆安全字段，非法时间/未知字段不泄漏', async () => {
+  const { createScheduleSnapshot } = await loadSchedule()
+  const now = 1_800_000_000_000
+  const next = now + 30_000
+  const source = { enabled: true, windowValid: true, running: false, nextRunAt: next, secret: 'x', timer: {} }
+  const snapshot = createScheduleSnapshot(source, now)
+  assert.deepEqual(snapshot, { enabled: true, windowValid: true, running: false, nextRunAt: next, serverTime: now })
+  assert.notEqual(snapshot, source)
+  assert.equal('secret' in snapshot, false)
+  assert.equal('timer' in snapshot, false)
+  for (const bad of [undefined, null, 'x', {}, { enabled: 1, windowValid: 'yes', running: 1, nextRunAt: 'soon' }]) {
+    const safe = createScheduleSnapshot(bad, now)
+    assert.deepEqual({ enabled: safe.enabled, windowValid: safe.windowValid, running: safe.running, nextRunAt: safe.nextRunAt, serverTime: safe.serverTime },
+      { enabled: false, windowValid: false, running: false, nextRunAt: null, serverTime: now })
+  }
+  for (const bad of [0, -1, NaN, Infinity, '123', null]) {
+    assert.equal(createScheduleSnapshot({ nextRunAt: bad }, now).nextRunAt, null)
+  }
+  assert.equal(Number.isFinite(createScheduleSnapshot({}, NaN).serverTime), true)
+})
+
+test('插件：/state.schedule 与 /schedule 读取真实调度，停用或销毁时不伪造下一次时间', async (t) => {
+  const home = makeHome(t)
+  const plugin = await import(PLUGIN_URL)
+  const effects = new Map()
+  let handler = null
+  const ctx = {
+    logger: { info() {}, warn() {} },
+    webServer: { register(route) { handler = route.handler } },
+    effect(fn, label) { effects.set(label, fn) },
+  }
+  const before = Date.now()
+  plugin.apply(ctx, { home, enabled: true, intervalMinutes: 10, startupDelaySeconds: 3600 })
+  const after = Date.now()
+  effects.get('auto-archive-cleaner: settings api')()
+  const call = async (url) => {
+    let status = null
+    let body = ''
+    await handler({ method: 'GET', url: `/auto-archive-cleaner/api/${url}`, headers: {} }, { writeHead(code) { status = code }, end(payload) { body = payload } })
+    assert.equal(status, 200)
+    return JSON.parse(body)
+  }
+  const state = await call('state')
+  const schedule = await call('schedule')
+  assert.equal(state.schedule.enabled, true)
+  assert.equal(state.schedule.windowValid, true)
+  assert.equal(state.schedule.running, false)
+  assert.deepEqual(schedule.schedule, state.schedule)
+  assert.ok(state.schedule.nextRunAt >= before + 3600 * 1000, '下次运行应至少是启动延迟之后')
+  assert.ok(state.schedule.nextRunAt <= after + 3600 * 1000 + 50, '下次运行应等于启动延迟附近')
+  assert.ok(state.schedule.serverTime >= before && state.schedule.serverTime <= Date.now())
+  const disposeTimer = effects.get('auto-archive-cleaner: timer')()
+  disposeTimer()
+  const stopped = await call('schedule')
+  assert.equal(stopped.schedule.enabled, true)
+  assert.equal(stopped.schedule.nextRunAt, null, '销毁定时器后不能再声称有下一次运行')
+
+  // 总开关关闭：即使窗口合法也不能给出 nextRunAt。
+  const offEffects = new Map()
+  plugin.apply({ ...ctx, effect(fn, label) { offEffects.set(label, fn) }, webServer: { register(route) { handler = route.handler } } },
+    { home, enabled: false, intervalMinutes: 10, startupDelaySeconds: 0 })
+  offEffects.get('auto-archive-cleaner: settings api')()
+  const off = await call('schedule')
+  assert.equal(off.schedule.enabled, false)
+  assert.equal(off.schedule.windowValid, true)
+  assert.equal(off.schedule.nextRunAt, null)
+  offEffects.get('auto-archive-cleaner: timer')()()
+})
+
 test('插件：非法窗口失败关闭、写入 configErrors、effectiveConfig 回退 -1,-1；手动路由不依赖窗口', async (t) => {
   const home = makeHome(t)
   const plugin = await import(PLUGIN_URL)
@@ -179,9 +248,11 @@ test('插件：非法窗口失败关闭、写入 configErrors、effectiveConfig 
   assert.equal(payload.config.runHoursStart, -1, '非法窗口的面板展示值回退全天，但自动调度已停用')
   assert.equal(payload.config.runHoursEnd, -1)
   assert.equal(payload.config.enabled, true)
+  assert.equal(payload.schedule.enabled, true)
+  assert.equal(payload.schedule.windowValid, false)
+  assert.equal(payload.schedule.nextRunAt, null)
 
   const disposeTimer = effects.get('auto-archive-cleaner: timer')()
   assert.equal(typeof disposeTimer, 'function')
   disposeTimer()
 })
-
